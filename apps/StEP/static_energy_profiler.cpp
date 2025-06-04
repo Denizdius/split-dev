@@ -48,6 +48,7 @@ int main(int argc, char* argv[])
             {
                 argv[i] = argv[i + 1];
             }
+	    argv[argc-1] = NULL;
             argc--;
             isGpuOrXpu = true;
         }
