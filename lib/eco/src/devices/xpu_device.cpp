@@ -196,6 +196,28 @@ void XPUDevice::getPowerDomain(zes_device_handle_t& device)
                              "ZES_POWER_DOMAIN_CARD found for selected device!");
 }
 
+std::optional<std::tuple<unsigned, unsigned>> XPUDevice::getDefaultLimits() {
+
+    std::unordered_map<std::string, std::tuple<unsigned, unsigned>> known_devices_defaults; // <default_watts, default_amperes>
+    known_devices_defaults["Intel(R) Data Center GPU Max 1100"] = std::make_tuple(300, 36);
+
+    auto key = this->getName();
+
+    if (known_devices_defaults.find(key) == known_devices_defaults.end())
+    {
+        LOG_ERROR("Unsupported device: {}", key);
+        return std::nullopt;
+    }
+    unsigned defaultPowerLimit;
+    unsigned defaultCurrentLimit;
+    std::tie(defaultPowerLimit, defaultCurrentLimit) = known_devices_defaults[key];
+
+    LOG_INFO("Default limits for device: {} are  {} Watts, {} Amperes", key,defaultPowerLimit, defaultCurrentLimit);
+    return known_devices_defaults[key];
+}
+  
+
+
 XPUDevice::XPUDevice(int devID, bool useAmperes)
 : deviceID_(devID),
   device_properties {},
@@ -224,12 +246,13 @@ XPUDevice::XPUDevice(int devID, bool useAmperes)
         // XPU is by default having max set to power limits
         // temporary set useAmperes_ to true and false to set both limits
         this->useAmperes_               = false;
+        auto defaultLimits              = *(this->getDefaultLimits());
         auto minMaxPower                = calculateMinMaxLimitsinWatts();
-        this->defaultPowerLimitInWatts_ = std::get<1>(minMaxPower);
+        this->defaultPowerLimitInWatts_ = std::get<0>(defaultLimits);
         setPowerLimitInMicroWatts(MICRO_W * defaultPowerLimitInWatts_);
         this->useAmperes_                 = true;
         auto minMaxCurrent                = calculateMinMaxLimitsinWatts();
-        this->defaultPowerLimitInAmperes_ = std::get<1>(minMaxCurrent);
+        this->defaultPowerLimitInAmperes_ = std::get<1>(defaultLimits);
         setPowerLimitInMicroWatts(MICRO_W * defaultPowerLimitInAmperes_);
         this->useAmperes_ = useAmperes;
 
