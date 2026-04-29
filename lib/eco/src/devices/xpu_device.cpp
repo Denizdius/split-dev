@@ -246,7 +246,15 @@ XPUDevice::XPUDevice(int devID, bool useAmperes)
         // XPU is by default having max set to power limits
         // temporary set useAmperes_ to true and false to set both limits
         this->useAmperes_               = false;
-        auto defaultLimits              = *(this->getDefaultLimits());
+        auto potentialDefaultLimit      = this->getDefaultLimits();
+        std::tuple<unsigned, unsigned> defaultLimits;
+        if (potentialDefaultLimit.has_value()) {
+          defaultLimits = *potentialDefaultLimit; 
+        } else {
+          LOG_ERROR("XPU initialization error: Unsupported type of Intel XPU");
+          throw std::runtime_error("Unsupported type of Intel XPU");
+        }
+
         auto minMaxPower                = calculateMinMaxLimitsinWatts();
         this->defaultPowerLimitInWatts_ = std::get<0>(defaultLimits);
         setPowerLimitInMicroWatts(MICRO_W * defaultPowerLimitInWatts_);
@@ -307,14 +315,15 @@ std::string XPUDevice::getDeviceTypeString() const
 
 void XPUDevice::restoreDefaultLimits()
 {
-    if (this->useAmperes_)
-    {
-        setPowerLimitInMicroWatts(MICRO_W * defaultPowerLimitInAmperes_);
-    }
-    else
-    {
-        setPowerLimitInMicroWatts(MICRO_W * defaultPowerLimitInWatts_);
-    }
+    bool origUseAmperes = this->useAmperes_;
+
+    this->useAmperes_ = true;
+    setPowerLimitInMicroWatts(MICRO_W * defaultPowerLimitInAmperes_);
+
+    this->useAmperes_ = false;
+    setPowerLimitInMicroWatts(MICRO_W * defaultPowerLimitInWatts_);
+
+    this->useAmperes_ = origUseAmperes;
 }
 
 double XPUDevice::getPowerLimitSustained() const

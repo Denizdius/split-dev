@@ -64,7 +64,14 @@ public:
         {
             metric_collector_->DisableCollection();
         }
-        this->restoreDefaultLimits();
+        try
+        {
+            this->restoreDefaultLimits();
+        }
+        catch (const std::exception& e)
+        {
+            LOG_ERROR("Failed to restore default limits: {}", e.what());
+        }
     }
 
     double getPowerLimitInWatts() const override;
