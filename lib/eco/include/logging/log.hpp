@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include <atomic>
+
 #include "data_structures/power_and_perf_result.hpp"
 
 static inline
@@ -58,6 +60,7 @@ std::string logCurrentPowerLogtLine(
     PowAndPerfResult& curr,
     const std::optional<PowAndPerfResult> reference = std::nullopt,
     double k = 2.0,
+    int testId = 0,
     const std::vector<double>* perSubdevicePowers = nullptr,
     bool noNewLine = false)
 {
@@ -72,6 +75,7 @@ std::string logCurrentPowerLogtLine(
             << std::fixed << std::setprecision(3)
             << "\t\t" << curr.getInstrPerJoule() * 1000
             << "\t\t" << curr.getEnergyTimeProd();
+
     if (reference.has_value())
     {
         double currRelativeENG = curr.getEnergyPerInstr() / reference.value().getEnergyPerInstr();
@@ -86,6 +90,15 @@ std::string logCurrentPowerLogtLine(
                 << "\t" << (std::isinf(currRelativeEDP) || std::isnan(currRelativeEDP) ? 1.0 : currRelativeEDP)
                 << "\t" << curr.checkPlusMetric(reference.value(), k);
     }
+    else
+    {
+        // Keep the column layout stable when reference-dependent
+        // dynamic metrics are not available.
+        // Empty columns:
+        // instr/s, rel_ins/s, dyn_rel_E, dyn_rel_EDP, dyn_EDS
+        sstream << "\t\t\t\t\t";
+    }
+    // Multi-GPU runs append one power column per GPU before test_id.
     if (perSubdevicePowers && !perSubdevicePowers->empty())
     {
         for (double p : *perSubdevicePowers)
@@ -93,6 +106,10 @@ std::string logCurrentPowerLogtLine(
             sstream << "\t" << p;
         }
     }
+
+    // test_id stays the last column.
+    sstream << "\t" << testId;
+
     if (noNewLine) {
         sstream << std::flush;
     } else {
@@ -114,8 +131,19 @@ class Logger
         resultFile_.open(resultFileName_, std::ios::out | std::ios::trunc);
         power_bout_ = std::make_unique<BothStream>(powerFile_);
         result_bout_ = std::make_unique<BothStream>(resultFile_);
-        *power_bout_ << "#t[ms]\t\tP_cap[W]\t\tP_av[W]\t\tP_SMA[W]\t\tE[J]\t\tinstr[-]\t\tinst/En[1/J]\t\tEDP[Js]\tinstr/s\trel_ins/s\tdyn_rel_E\tdyn_rel_EDP\tdyn_EDS\n";
+        *power_bout_ << "#t[ms]\t\tP_cap[W]\t\tP_av[W]\t\tP_SMA[W]\t\tE[J]\t\tinstr[-]\t\tinst/En[1/J]\t\tEDP[Js]\tinstr/s\trel_ins/s\tdyn_rel_E\tdyn_rel_EDP\tdyn_EDS\ttest_id\n";
     }
+
+    void setCurrentTestId(int testId)
+    {
+        currentTestId_.store(testId, std::memory_order_relaxed);
+    }
+
+    void clearCurrentTestId()
+    {
+        setCurrentTestId(0);
+    }
+
     void logPowerLogLine(DeviceStateAccumulator& deviceState, PowAndPerfResult current, const std::optional<PowAndPerfResult> reference = std::nullopt)
     {
         // If device has multiple subdevices, also include their powers in the main CSV tail
@@ -135,7 +163,13 @@ class Logger
                 sub_power_files_[i] << t << "\t\t" << capW << "\t\t" << p << "\n";
             }
         }
-        auto line = logCurrentPowerLogtLine(deviceState.getTimeSinceObjectCreation(), current, reference, 2.0, (subPowers.empty() ? nullptr : &subPowers));
+        auto line = logCurrentPowerLogtLine(
+            deviceState.getTimeSinceObjectCreation(),
+            current,
+            reference,
+            2.0,
+            currentTestId_.load(std::memory_order_relaxed),
+            (subPowers.empty() ? nullptr : &subPowers));
         if (muteConsole_)
         {
             powerFile_ << line;
@@ -201,6 +235,7 @@ class Logger
     std::vector<std::ofstream> sub_power_files_;
     std::vector<std::string> sub_power_names_;
     bool muteConsole_ {false};
+    std::atomic<int> currentTestId_{0};
 
     std::string generateUniqueDir(std::string prefix = "")
     {
