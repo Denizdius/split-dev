@@ -19,6 +19,7 @@
 #include <sys/wait.h>
 #include "logging/both_stream.hpp"
 #include "logging/log.hpp"
+#include "optimization_criterion.hpp"
 
 
 class SearchAlgorithm
@@ -28,7 +29,7 @@ class SearchAlgorithm
       std::shared_ptr<Device>,
       DeviceStateAccumulator&,
       Trigger&,
-      TargetMetric,
+      const OptimizationCriterion&,
       const PowAndPerfResult&,
       int&,
       int,

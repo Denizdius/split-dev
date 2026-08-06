@@ -26,7 +26,7 @@ class GoldenSectionSearchAlgorithm : public SearchAlgorithm
       std::shared_ptr<Device> device,
       DeviceStateAccumulator& deviceState,
       Trigger& trigger,
-      TargetMetric metric,
+      const OptimizationCriterion& criterion,
       const PowAndPerfResult& reference,
       int& procStatus,
       int childProcID,
@@ -84,7 +84,7 @@ class GoldenSectionSearchAlgorithm : public SearchAlgorithm
             fR = measureCandidate(rightCandidateInMicroWatts);
           }
 
-          if (!fL.isRightBetter(fR, metric)) {
+          if (!criterion.isBetter(fL, fR, reference)) {
             // choose subrange [a, rightCandidateInMilliWatts]
             b = rightCandidateInMicroWatts;
             rightCandidateInMicroWatts = leftCandidateInMicroiWatts;

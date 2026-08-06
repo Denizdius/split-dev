@@ -76,6 +76,13 @@ parseArgs(po::variables_map& map)
             std::cout << "Using ENERGY DELAY SUM metric as selected.\n";
             metric = TargetMetric::MIN_M_PLUS;
         }
+        else if (map.count("en-perf-limit") || map.count("en-perf-3"))
+        {
+            map.erase("en-perf-limit");
+            map.erase("en-perf-3");
+            std::cout << "Using ENERGY metric with a performance-loss limit.\n";
+            metric = TargetMetric::MIN_E_WITH_PERF_LIMIT;
+        }
         else
         {
             std::cout << "Using ENERGY metric by default.\n";
@@ -124,12 +131,15 @@ void cleanArgv(int& argc, char* argv[])
             flag == "--en"  ||
             flag == "--edp" ||
             flag == "--eds" ||
+            flag == "--en-perf-limit" ||
+            flag == "--en-perf-3" ||
             flag == "--no-tuning" ||
             flag == "--async" ||
             flag == "--persistent-kernel" ||
             flag == "--log" ||
             flag == "--keep-cap" ||
             flag == "--pair-check" ||
+            flag.rfind("--max-perf-loss=", 0) == 0 ||
             std::string(flag).substr(0,6) == "--gpu="
             )
         {
@@ -140,7 +150,7 @@ void cleanArgv(int& argc, char* argv[])
             argv[argc-1] = nullptr;
             argc--;
         }
-        else if (flag == "--gpu")
+        else if (flag == "--gpu" || flag == "--max-perf-loss")
         {
             // erase two args: the flag and the value
             for (int i = 1; i < argc -2; i++)
@@ -196,6 +206,10 @@ int main (int argc, char *argv[])
         ("en", "use Energy metric")
         ("edp", "use Energy Delay Product metric")
         ("eds", "use Energy SumDelay  metric")
+        ("en-perf-limit", "minimize energy while limiting performance loss")
+        ("en-perf-3", "alias for --en-perf-limit")
+        ("max-perf-loss", po::value<double>()->default_value(3.0),
+            "maximum accepted performance loss in percent (default: 3.0)")
         ("no-tuning", "run app only checking the power and energy consumption")
         ("persistent-kernel", "start tuning only after kernel activity stays present for about 2 seconds")
         ("log", "print one line per GPU search and at the start of each execution phase")
@@ -219,6 +233,20 @@ int main (int argc, char *argv[])
     }
     // read metric and search algorithm
     std::tie(metric, search) = parseArgs(optionsMap);
+    const double maxPerformanceLossPercent = optionsMap["max-perf-loss"].as<double>();
+    if (maxPerformanceLossPercent < 0.0 || maxPerformanceLossPercent >= 100.0)
+    {
+        std::cerr << "--max-perf-loss must be in range [0, 100).\n";
+        return 1;
+    }
+    const double maxPerformanceLoss = maxPerformanceLossPercent / 100.0;
+    if (metric == TargetMetric::MIN_E_WITH_PERF_LIMIT &&
+        search == SearchType::GOLDEN_SECTION_SEARCH)
+    {
+        std::cerr << "Constrained energy optimization currently uses Linear Search; "
+                  << "ignoring --gss.\n";
+        search = SearchType::LINEAR_SEARCH;
+    }
     std::optional<std::vector<int>> gpuIDs;
     bool wantAsyncMultiGpu = false;
 #ifdef WITH_CUDA
@@ -332,7 +360,7 @@ int main (int argc, char *argv[])
     }
     else
     {
-        result = eco->runAppWithSearch(argv, metric, search, argc);
+        result = eco->runAppWithSearch(argv, metric, search, argc, maxPerformanceLoss);
     }
     ssout << std::fixed << std::setprecision(3)
          << "# Energy[J]\ttime[s]\tPower[W]\n"

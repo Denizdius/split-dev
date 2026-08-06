@@ -436,7 +436,8 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
     char* const* argv,
     TargetMetric targerMetric,
     SearchType searchType,
-    int argc)
+    int argc,
+    double maxPerformanceLoss)
 {
     // this is redirecting the original output of the tuned application to txt file
     int fd = open("redirected.txt", O_WRONLY|O_TRUNC|O_CREAT, 0644);
@@ -488,6 +489,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                 algorithm = GoldenSectionSearchAlgorithm();
             }
             //----------------------------------------------------------------------------
+            const OptimizationCriterion criterion(targerMetric, maxPerformanceLoss);
             PowAndPerfResult referenceRun;
             std::vector<unsigned long> keptCapsMicro;
             auto depoLog = [&](const std::string& msg) {
@@ -539,7 +541,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                                 device_,
                                 devStateGlobal_,
                                 trigger_,
-                                targerMetric,
+                                criterion,
                                 referenceRun,
                                 status,
                                 childProcId,
@@ -582,7 +584,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                                 auto equalSample = checkPowerAndPerformance(cfg_.usTestPhasePeriod_);
                                 logger_.logPowerLogLine(devStateGlobal_, equalSample, referenceRun);
                                 const double equalScore = scoreOf(equalSample);
-                                const bool equalBetter = splitSample.isRightBetter(equalSample, targerMetric);
+                                const bool equalBetter = criterion.isBetter(splitSample, equalSample, referenceRun);
                                 if (equalBetter) caps = equal;
                                 else m->setPowerLimitsPerGpuMicroWatts(splitCaps);
                                 std::ostringstream decision;
@@ -612,7 +614,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                             device_,
                             devStateGlobal_,
                             trigger_,
-                            targerMetric,
+                            criterion,
                             referenceRun,
                             status,
                             childProcId,

@@ -31,6 +31,7 @@
 #include "algorithms/golden_section_search.hpp"
 #include "data_structures/power_and_perf_result.hpp"
 #include "eco_constants.hpp"
+#include "optimization_criterion.hpp"
 #include "data_structures/final_power_and_perf_result.hpp"
 #include "params_config.hpp"
 #include "data_structures/data_filter.hpp"
@@ -59,7 +60,7 @@ using Algorithm = std::function<unsigned(
   std::shared_ptr<Device>,
   DeviceStateAccumulator&,
   Trigger&,
-  TargetMetric,
+  const OptimizationCriterion&,
   const PowAndPerfResult&,
   int&,
   int,
@@ -75,7 +76,8 @@ class Eco
       char* const*,
       TargetMetric,
       SearchType,
-      int = 1);
+      int = 1,
+      double = 0.03);
     void plotPowerLog(std::optional<FinalPowerAndPerfResult>, std::string = "", bool=false);
     std::string getDeviceName() const { return device_->getName(); }
 

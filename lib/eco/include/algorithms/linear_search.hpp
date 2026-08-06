@@ -26,7 +26,7 @@ class LinearSearchAlgorithm : public SearchAlgorithm
       std::shared_ptr<Device> device,
       DeviceStateAccumulator& deviceState,
       Trigger& trigger,
-      TargetMetric metric,
+      const OptimizationCriterion& criterion,
       const PowAndPerfResult& reference,
       int& procStatus,
       int childProcID,
@@ -63,7 +63,7 @@ class LinearSearchAlgorithm : public SearchAlgorithm
             waitpid(childProcID, &procStatus, WNOHANG);
             if (!procStatus) break;
         }
-        if (bestResultSoFar.isRightBetter(currentResult, metric))
+        if (criterion.isBetter(bestResultSoFar, currentResult, reference))
         {
             bestResultSoFar = std::move(currentResult);
         }
