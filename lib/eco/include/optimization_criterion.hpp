@@ -58,14 +58,21 @@ class OptimizationCriterion
       return maxPerformanceLoss_;
     }
 
-  private:
-    bool isConstrainedEnergyBetter(
-      const PowAndPerfResult& currentBest,
+    bool hasPerformanceLimit() const
+    {
+      return metric_ == TargetMetric::MIN_E_WITH_PERF_LIMIT;
+    }
+
+    bool isFeasible(
       const PowAndPerfResult& candidate,
       const PowAndPerfResult& reference) const
     {
+      if (!hasPerformanceLimit())
+      {
+        return true;
+      }
+
       const double referenceIps = reference.getInstrPerSecond();
-      const double bestIps = currentBest.getInstrPerSecond();
       const double candidateIps = candidate.getInstrPerSecond();
 
       if (!std::isfinite(referenceIps) || referenceIps <= 0.0)
@@ -75,10 +82,21 @@ class OptimizationCriterion
 
       const double minimumAcceptedIps =
         referenceIps * (1.0 - maxPerformanceLoss_);
-      const bool bestAccepted =
-        std::isfinite(bestIps) && bestIps >= minimumAcceptedIps;
-      const bool candidateAccepted =
-        std::isfinite(candidateIps) && candidateIps >= minimumAcceptedIps;
+
+      return std::isfinite(candidateIps) &&
+             candidateIps >= minimumAcceptedIps;
+    }
+
+  private:
+    bool isConstrainedEnergyBetter(
+      const PowAndPerfResult& currentBest,
+      const PowAndPerfResult& candidate,
+      const PowAndPerfResult& reference) const
+    {
+      const double bestIps = currentBest.getInstrPerSecond();
+      const double candidateIps = candidate.getInstrPerSecond();
+      const bool bestAccepted = isFeasible(currentBest, reference);
+      const bool candidateAccepted = isFeasible(candidate, reference);
 
       if (bestAccepted != candidateAccepted)
       {

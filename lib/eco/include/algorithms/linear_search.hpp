@@ -41,6 +41,8 @@ class LinearSearchAlgorithm : public SearchAlgorithm
 
       auto bestResultSoFar = reference;
       int currentLimitInMicroWatts = maxLimitInMictoWatts;
+      constexpr unsigned MAX_CONSECUTIVE_INFEASIBLE_RESULTS = 2;
+      unsigned consecutiveInfeasibleResults = 0;
 
       while(procStatus)
       {
@@ -63,10 +65,30 @@ class LinearSearchAlgorithm : public SearchAlgorithm
             waitpid(childProcID, &procStatus, WNOHANG);
             if (!procStatus) break;
         }
+
+        if (criterion.hasPerformanceLimit())
+        {
+          if (criterion.isFeasible(currentResult, reference))
+          {
+            consecutiveInfeasibleResults = 0;
+          }
+          else
+          {
+            ++consecutiveInfeasibleResults;
+          }
+        }
+
         if (criterion.isBetter(bestResultSoFar, currentResult, reference))
         {
-            bestResultSoFar = std::move(currentResult);
+          bestResultSoFar = std::move(currentResult);
         }
+
+        if (criterion.hasPerformanceLimit() &&
+            consecutiveInfeasibleResults >= MAX_CONSECUTIVE_INFEASIBLE_RESULTS)
+        {
+          break;
+        }
+
         if (currentLimitInMicroWatts == minLimitInMictoWatts)
         {
             break;
