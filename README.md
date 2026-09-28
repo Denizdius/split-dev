@@ -9,6 +9,10 @@ Welcome to Software Power Limiting Tools repository - an open source collection 
 for supporting energy-aware high-performance computing.
 So far the repository supports Intel based CPUs and NVIDIA GPUs.
 
+The project version is defined by CMake. Releases use Semantic Versioning and are tagged as
+`vMAJOR.MINOR.PATCH` (for example, `v0.1.0`). Until the first stable release, the `0.x.y` series
+may include breaking changes.
+
 ## The tools available at the moment:
 1. Static Energy Profiler (StEP) `./build/StEP`
 2. Dynamic Energy-Performance Optimizer `./build/DEPO`
