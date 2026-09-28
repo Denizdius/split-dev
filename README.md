@@ -7,7 +7,8 @@ Some features might change in the future, some features might be removed when pa
 
 Welcome to Software Power Limiting Tools repository - an open source collection of tools designed
 for supporting energy-aware high-performance computing.
-So far the repository supports Intel based CPUs and NVIDIA GPUs.
+So far the repository includes backends for Intel CPUs, NVIDIA GPUs, and Intel XPUs. See the
+[hardware support matrix](docs/hardware-support.md) for build modes and validation notes.
 
 The project version is defined by CMake. Releases use Semantic Versioning and are tagged as
 `vMAJOR.MINOR.PATCH` (for example, `v0.1.0`). Until the first stable release, the `0.x.y` series
