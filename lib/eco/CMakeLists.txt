@@ -13,7 +13,7 @@ set(SOURCES
 )
 
 
-if(DEFINED WITH_XPU)
+if(WITH_XPU)
   set(SOURCES
          ${SOURCES}
         src/devices/xpu_device.cpp

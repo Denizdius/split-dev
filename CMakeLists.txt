@@ -3,6 +3,8 @@ cmake_minimum_required(VERSION 3.10)
 project(SPLiT VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 
+option(WITH_XPU "Build with Intel XPU support instead of CUDA" OFF)
+
 
 # We assume that platform can have either XPU or GPU , but not both
 # Hence users can build split with CUDA or with Level Zero but not both at the same time
@@ -42,7 +44,7 @@ set(COMMON_LIBS
     yaml-cpp
     spdlog::spdlog
     )
-if(DEFINED WITH_XPU)
+if(WITH_XPU)
        find_library(LIBZE_LOADER_LIBRARY NAMES ze_loader PATHS ${LIBZE_LOADER_PATH})
        set(COMMON_LIBS
                ${COMMON_LIBS}
