@@ -31,7 +31,7 @@ and as a result produces the report of the best power cap with respect to 3 pred
 Since Intel CPUs don't have clear minimal power limit value the tool it is exploring the power limits range between
 the idle consumption power limit level (measured prior to application execution) and default power cap value
 (usually the same as maximal available power limit value). The power limits are examined with Linear Search method,
-starting from the highest value, with decrement defined percentage-wise by the user in the `params.conf` file.
+starting from the highest value, with decrement defined percentage-wise by the user in the `config.yaml` file.
 
 The details of the tool for CPU might be found in the paper:
 
