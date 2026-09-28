@@ -54,8 +54,8 @@ class MultiCudaDevice : public Device
     std::string getSubdeviceLabel(size_t index) const override { return std::string("gpu") + std::to_string(deviceIDs_.at(index)); }
 
     /// Run stock single-GPU search on one GPU: \p baselineCaps holds fixed limits for all GPUs; only index \p focusIndex is swept.
-    void beginPerGpuSearchSession(size_t focusIndex, const std::vector<unsigned long>& baselineCapsMicroW);
-    void endPerGpuSearchSession();
+    void beginPerGpuSearchSession(size_t focusIndex, const std::vector<unsigned long>& baselineCapsMicroW) override;
+    void endPerGpuSearchSession() override;
 
   private:
     void applyPerGpuVectorMicroWatts_(const std::vector<unsigned long>& capsMicroW);

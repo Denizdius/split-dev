@@ -22,7 +22,6 @@
 #include <sstream>
 #include "eco.hpp"
 #include "devices/abstract_device.hpp"
-#include "devices/multi_cuda_device.hpp"
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <cerrno>
@@ -523,7 +522,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                     logger_.logPowerLogLine(devStateGlobal_, referenceRun);
                     if (device_->usesIndependentSubdevicePowerCaps())
                     {
-                        auto* m = dynamic_cast<MultiCudaDevice*>(device_.get());
+                        Device* m = device_.get();
                         device_->setSearchBoundsInWatts(std::nullopt);
                         const auto hw = device_->getMinMaxLimitInWatts();
                         const unsigned long maxU = static_cast<unsigned long>(hw.second) * 1000000UL;

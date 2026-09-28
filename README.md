@@ -84,6 +84,23 @@ cmake ..
 make
 ```
 
+### Building without a GPU backend
+To build the CPU tools without requiring CUDA, configure with both GPU backends disabled:
+
+```bash
+cmake -DWITH_CUDA=OFF -DWITH_XPU=OFF ..
+```
+
+This keeps the Intel CPU tools, including StEP and DEPO, and omits GPU support.
+
+### Building for NVIDIA CUDA
+CUDA support is enabled by default. CMake locates the CUDA Toolkit and NVML development files;
+if CUDA is installed in a non-standard location, pass its root directory:
+
+```bash
+cmake -DWITH_CUDA=ON -DCUDAToolkit_ROOT=/path/to/cuda ..
+```
+
 ### Building for Intel XPU
 #### Make build directory
 ```
@@ -92,12 +109,12 @@ cd build
 ```
 #### Configure
 ```
-cmake -DWITH_XPU=ON ..
+cmake -DWITH_CUDA=OFF -DWITH_XPU=ON ..
 ```
 ###### If you have Level Zero installed in custom location, you can specify it with LIBZE_LOADER_PATH:
 
 ```
-cmake ../ -DWITH_XPU=ON -DLIBZE_LOADER_PATH=<custom directory with libze_loader.so>
+cmake ../ -DWITH_CUDA=OFF -DWITH_XPU=ON -DLIBZE_LOADER_PATH=<custom directory with libze_loader.so>
 ```
 
 #### Testing

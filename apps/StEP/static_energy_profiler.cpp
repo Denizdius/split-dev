@@ -21,7 +21,7 @@
 #include "devices/xpu_device.hpp"
 const char devcmd[] = "--xpu=";
 using TargetDevice  = XPUDevice;
-#else
+#elif defined(WITH_CUDA)
 #include "devices/cuda_device.hpp"
 const char devcmd[] = "--gpu=";
 using TargetDevice  = CudaDevice;
@@ -38,21 +38,19 @@ int main(int argc, char* argv[])
 
     bool isGpuOrXpu = false;
     int  gpuID = -1;
-    if (argc >= 1)
+#if defined(WITH_XPU) || defined(WITH_CUDA)
+    if (argc >= 1 && std::string(argv[1]).substr(0, 6) == devcmd)
     {
-        if (std::string(argv[1]).substr(0, 6) == devcmd)
+        gpuID = stoi(std::string(argv[1]).substr(6, 1));
+        for (int i = 1; i < argc - 1; i++)
         {
-            gpuID = stoi(std::string(argv[1]).substr(6, 1));
-            // remove the --gpu flag from 1st arg
-            for (int i = 1; i < argc - 1; i++)
-            {
-                argv[i] = argv[i + 1];
-            }
-	    argv[argc-1] = NULL;
-            argc--;
-            isGpuOrXpu = true;
+            argv[i] = argv[i + 1];
         }
+        argv[argc - 1] = nullptr;
+        argc--;
+        isGpuOrXpu = true;
     }
+#endif
 
 
     std::shared_ptr<Device> device;
@@ -60,6 +58,7 @@ int main(int argc, char* argv[])
     {
         device = std::make_shared<IntelDevice>();
     }
+#if defined(WITH_XPU) || defined(WITH_CUDA)
     else
     {
         #ifdef WITH_XPU
@@ -79,6 +78,7 @@ int main(int argc, char* argv[])
         device = std::make_shared<TargetDevice>(gpuID);
         #endif
     }
+#endif
     std::unique_ptr<Eco> eco = std::make_unique<Eco>(device);
 
     eco->staticEnergyProfiler(argv, argc);

@@ -83,6 +83,10 @@ public:
         }
     }
     virtual std::vector<unsigned long> getCurrentPerGpuCapsMicroWatts() const { return {}; }
+    /// Sweep only subdevice \p focusIndex while the others stay at \p baselineCapsMicroW.
+    /// Default: no-op (single device, or devices without independent subdevice caps).
+    virtual void beginPerGpuSearchSession(size_t /*focusIndex*/, const std::vector<unsigned long>& /*baselineCapsMicroW*/) {}
+    virtual void endPerGpuSearchSession() {}
 
 private:
     std::optional<std::pair<unsigned, unsigned>> searchBoundsW_;
