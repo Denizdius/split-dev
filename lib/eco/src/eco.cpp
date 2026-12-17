@@ -23,6 +23,8 @@
 #include "eco.hpp"
 #include "devices/abstract_device.hpp"
 #include <sys/wait.h>
+#include <csignal>
+#include <unistd.h>
 #include <sys/stat.h>
 #include <cerrno>
 #include <cstring>
@@ -97,7 +99,51 @@ Eco::Eco(std::shared_ptr<Device> d) :
     device_->setSearchSampleRepeats(cfg_.testPhaseRepeats_);
 }
 
+namespace {
+// pid of the monitored app while one is running (0 otherwise); read by the signal watcher.
+std::atomic<pid_t> g_monitoredChild {0};
+}
+
+void Eco::blockTerminationSignals()
+{
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGINT);
+    sigaddset(&set, SIGTERM);
+    pthread_sigmask(SIG_BLOCK, &set, nullptr);
+}
+
+void Eco::installSignalHandling()
+{
+    if (signalThread_.joinable()) return;
+    blockTerminationSignals(); // also covers callers that skipped the early call
+    signalThread_ = std::thread([this] {
+        sigset_t set;
+        sigemptyset(&set);
+        sigaddset(&set, SIGINT);
+        sigaddset(&set, SIGTERM);
+        const timespec timeout {0, 200 * 1000 * 1000};
+        while (!signalThreadStop_.load())
+        {
+            const int sig = sigtimedwait(&set, nullptr, &timeout);
+            if (sig < 0) continue; // timeout or EINTR
+            const pid_t child = g_monitoredChild.load();
+            if (child > 0) kill(child, sig);
+            const char msg[] = "\n[DEPO] Termination signal received: restoring default power limits.\n";
+            if (write(STDERR_FILENO, msg, sizeof(msg) - 1) < 0) { /* ignore */ }
+            // The main thread may be applying a cap right now; restore twice to cover it.
+            device_->restoreDefaultLimits();
+            usleep(200 * 1000);
+            device_->restoreDefaultLimits();
+            modifyWatchdog(defaultWatchdog);
+            _exit(128 + sig);
+        }
+    });
+}
+
 Eco::~Eco() {
+    signalThreadStop_.store(true);
+    if (signalThread_.joinable()) signalThread_.join();
     device_->restoreDefaultLimits();
     modifyWatchdog(defaultWatchdog);
 }
@@ -171,6 +217,7 @@ void Eco::singleAppRunAndPowerSample(char* const* argv) {
         close(fd);
         return;
     }
+    g_monitoredChild.store(childProcId);
 
     if (childProcId == 0) {
         // Child process
@@ -204,6 +251,8 @@ void Eco::singleAppRunAndPowerSample(char* const* argv) {
                 {
                     // child process failed for some reason so we may stop the STEP application
                     std::cout << "Terminating StEP due to unsuccesful monitored app execution (exit code: " << exitCode << ")\n";
+                    g_monitoredChild.store(0);
+                    device_->restoreDefaultLimits();
                     std::exit(exitCode);
                 }
             } else if (WIFSIGNALED(status)) {
@@ -216,6 +265,7 @@ void Eco::singleAppRunAndPowerSample(char* const* argv) {
         }
     }
 
+    g_monitoredChild.store(0);
     close(fd);
 }
 
@@ -438,6 +488,13 @@ int Eco::mainAppProcess(char* const* argv, int& stdoutFileDescriptor)
     }
     close(stdoutFileDescriptor);
 
+    // the monitored app must not inherit the blocked termination signals
+    sigset_t unblock;
+    sigemptyset(&unblock);
+    sigaddset(&unblock, SIGINT);
+    sigaddset(&unblock, SIGTERM);
+    pthread_sigmask(SIG_UNBLOCK, &unblock, nullptr);
+
     int execStatus = execvp(argv[1], argv+1);
     validateExecStatus(execStatus);
     return execStatus;
@@ -476,6 +533,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
     double waitTime = 0.0, testTime = 0.0;
     int bestResultCapInMicroWatts = -1;
     pid_t childProcId = fork();
+    g_monitoredChild.store(childProcId > 0 ? childProcId : 0);
     if (childProcId >= 0) //fork successful
     {
         if (childProcId == 0) // child process
@@ -684,6 +742,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
         // TODO: handle errors
         // return 1;
     }
+    g_monitoredChild.store(0);
     reportResult(waitTime, testTime);
     double totalTimeInSeconds = devStateGlobal_.getTimeSinceReset<std::chrono::milliseconds>() / 1000.0;
     std::cout << "[INFO] actual total time " << totalTimeInSeconds << "\n";

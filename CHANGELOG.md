@@ -18,6 +18,7 @@ see the versioning policy in the README.
 - `persistentKernelMaxWaitSec` config parameter (default 300, 0 = forever): `--persistent-kernel` warns on stderr and starts tuning anyway after this wait.
 - `tuningStartPowerRiseW` config parameter (default 5): power-rise fallback for starting tuning, now measured on the trigger GPU (GPU0 on multi-GPU) rather than the summed power.
 - `--async` re-measures the reference run before each GPU's search, so later GPUs are not compared against a reference taken while earlier GPUs were already capped.
+- DEPO restores the default power limits and stops the monitored app on SIGINT/SIGTERM (exit status 128+signal), also with `--keep-cap`.
 - `configs/llm_vllm.yaml` profile for vLLM/LLM runs (`tuningStartDelaySec: 60`).
 
 ### Changed

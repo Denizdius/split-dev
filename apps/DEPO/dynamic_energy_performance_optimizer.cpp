@@ -191,6 +191,8 @@ static inline std::string readPathInfo()
 
 int main (int argc, char *argv[])
 {
+    // Must run before any thread exists so SIGINT/SIGTERM reach only Eco's watcher thread.
+    Eco::blockTerminationSignals();
     // temporary fix
     std::ofstream watchdog ("/proc/sys/kernel/nmi_watchdog", std::ios::out | std::ios::trunc);
 	watchdog << "0";
@@ -316,6 +318,7 @@ int main (int argc, char *argv[])
 #endif
 
     std::unique_ptr<Eco> eco = std::make_unique<Eco>(device);
+    eco->installSignalHandling();
     if (optionsMap.count("persistent-kernel"))
     {
         eco->enablePersistentKernelTrigger();
