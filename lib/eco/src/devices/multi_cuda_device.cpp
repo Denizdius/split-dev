@@ -18,6 +18,9 @@
 #include "devices/kernel_counter.hpp"
 
 #include <sstream>
+#include <set>
+#include <stdexcept>
+#include <string>
 #include <algorithm>
 #include <fstream>
 #include <climits>
@@ -36,25 +39,30 @@ MultiCudaDevice::MultiCudaDevice(const std::vector<int>& deviceIds, bool asyncIn
   nvResult_ = nvmlInit();
   if (NVML_SUCCESS != nvResult_)
   {
-    std::cerr << "Failed to initialize NVML: " << nvmlErrorString(nvResult_) << "\n";
-    return;
+    throw std::runtime_error(std::string("Failed to initialize NVML: ") + nvmlErrorString(nvResult_));
   }
   nvResult_ = nvmlDeviceGetCount(&deviceCount_);
   if (NVML_SUCCESS != nvResult_)
   {
-    std::cerr << "Failed to query device count: " << nvmlErrorString(nvResult_) << "\n";
-    return;
+    throw std::runtime_error(std::string("Failed to query device count: ") + nvmlErrorString(nvResult_));
   }
+  validateDeviceIds();
   initDeviceHandles();
   validateHomogeneousModel();
   defaultPowerLimitInWatts_.resize(deviceIDs_.size());
   for (size_t i = 0; i < deviceIDs_.size(); ++i)
   {
-    unsigned currMw = 0;
-    if (NVML_SUCCESS == nvmlDeviceGetEnforcedPowerLimit(deviceHandles_[deviceIDs_[i]], &currMw))
-      defaultPowerLimitInWatts_[i] = static_cast<double>(currMw) / 1000.0;
-    else
-      defaultPowerLimitInWatts_[i] = 0.0;
+    // Use the driver default, not the enforced limit: a previous crashed run
+    // may have left a low cap enforced, which must not become the restore target.
+    unsigned defMw = 0;
+    nvmlReturn_t r = nvmlDeviceGetPowerManagementDefaultLimit(deviceHandles_[deviceIDs_[i]], &defMw);
+    if (NVML_SUCCESS != r)
+    {
+      std::cerr << "Warning: failed to query default power limit of GPU " << deviceIDs_[i] << ": "
+                << nvmlErrorString(r) << "; falling back to the enforced limit\n";
+      r = nvmlDeviceGetEnforcedPowerLimit(deviceHandles_[deviceIDs_[i]], &defMw);
+    }
+    defaultPowerLimitInWatts_[i] = (NVML_SUCCESS == r) ? static_cast<double>(defMw) / 1000.0 : 0.0;
   }
   currentCapsMicroW_.resize(deviceIDs_.size());
   for (size_t i = 0; i < deviceIDs_.size(); ++i)
@@ -67,6 +75,19 @@ MultiCudaDevice::MultiCudaDevice(const std::vector<int>& deviceIds, bool asyncIn
   }
 }
 
+void MultiCudaDevice::validateDeviceIds() const
+{
+  std::set<int> seen;
+  for (int id : deviceIDs_)
+  {
+    if (id < 0 || static_cast<unsigned>(id) >= deviceCount_)
+      throw std::invalid_argument("Invalid GPU ID " + std::to_string(id) + ": NVML reports "
+                                  + std::to_string(deviceCount_) + " device(s)");
+    if (!seen.insert(id).second)
+      throw std::invalid_argument("Duplicate GPU ID " + std::to_string(id));
+  }
+}
+
 void MultiCudaDevice::initDeviceHandles()
 {
   deviceHandles_.resize(deviceCount_);
@@ -76,8 +97,7 @@ void MultiCudaDevice::initDeviceHandles()
     nvmlReturn_t r = nvmlDeviceGetHandleByIndex(i, &h);
     if (r != NVML_SUCCESS)
     {
-      std::cerr << "Failed to get handle for device " << i << ": " << nvmlErrorString(r) << "\n";
-      continue;
+      throw std::runtime_error("Failed to get NVML handle for device " + std::to_string(i) + ": " + nvmlErrorString(r));
     }
     deviceHandles_[i] = h;
   }

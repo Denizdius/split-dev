@@ -15,6 +15,7 @@
 */
 
 #include "devices/cuda_device.hpp"
+#include <stdexcept>
 #include "devices/kernel_counter.hpp"
 
 static inline
@@ -88,19 +89,35 @@ CudaDevice::CudaDevice(int devID) :
     nvResult_ = nvmlInit();
     if (NVML_SUCCESS != nvResult_)
     {
-        printf("Failed to initialize NVML: %s\n", nvmlErrorString(nvResult_));
-        return;
+        throw std::runtime_error(std::string("Failed to initialize NVML: ") + nvmlErrorString(nvResult_));
     }
     nvResult_ = nvmlDeviceGetCount(&deviceCount_);
     if (NVML_SUCCESS != nvResult_)
     {
-        printf("Failed to query device count: %s\n", nvmlErrorString(nvResult_));
-        return;
+        throw std::runtime_error(std::string("Failed to query device count: ") + nvmlErrorString(nvResult_));
+    }
+    if (deviceID_ < 0 || static_cast<unsigned>(deviceID_) >= deviceCount_)
+    {
+        throw std::invalid_argument("Invalid GPU ID " + std::to_string(deviceID_) + ": NVML reports "
+                                    + std::to_string(deviceCount_) + " device(s)");
     }
     printf("Found %d device%s\n\n", deviceCount_, deviceCount_ != 1 ? "s" : "");
     initDeviceHandles();
     std::cout << "DEBUG device handles initialized succesfully" << std::endl;
-    defaultPowerLimitInWatts_ = this->getPowerLimitInWatts();
+    // Restore target is the driver default, not the enforced limit: a previous
+    // crashed run may have left a low cap enforced.
+    unsigned defMw = 0;
+    nvmlReturn_t defRes = nvmlDeviceGetPowerManagementDefaultLimit(deviceHandles_[deviceID_], &defMw);
+    if (NVML_SUCCESS == defRes)
+    {
+        defaultPowerLimitInWatts_ = static_cast<double>(defMw) / 1000.0;
+    }
+    else
+    {
+        std::cerr << "Warning: failed to query default power limit: " << nvmlErrorString(defRes)
+                  << "; falling back to the enforced limit\n";
+        defaultPowerLimitInWatts_ = this->getPowerLimitInWatts();
+    }
 }
 
 double CudaDevice::getPowerLimitInWatts() const
@@ -177,8 +194,7 @@ void CudaDevice::initDeviceHandles()
         nvResult = nvmlDeviceGetHandleByIndex(i, &nvDevice);
         if (NVML_SUCCESS != nvResult)
         {
-            printf("Failed to get handle for device 1: %s\n", nvmlErrorString(nvResult));
-            return;
+            throw std::runtime_error("Failed to get NVML handle for device " + std::to_string(i) + ": " + nvmlErrorString(nvResult));
         }
         deviceHandles_[i] = nvDevice;
     }
