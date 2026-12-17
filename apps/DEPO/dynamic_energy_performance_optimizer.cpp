@@ -283,10 +283,10 @@ int main (int argc, char *argv[])
             return 1;
         }
 
-        // Defaults only; a user-provided value wins. The injection library flushes counter files
-        // every INJECTION_FLUSH_MS and additionally every INJECTION_KERNEL_COUNT launches.
-        int e1 = setenv("INJECTION_KERNEL_COUNT", "1000", 0);
-        setenv("INJECTION_FLUSH_MS", "50", 0);
+        // Default only; a user-provided value wins. The injection library flushes counter files
+        // at most every INJECTION_FLUSH_MS. INJECTION_KERNEL_COUNT is left unset on purpose:
+        // if set, it adds a flush every N launches, which raises the write rate at high launch rates.
+        int e1 = setenv("INJECTION_FLUSH_MS", "50", 0);
         std::string path = readPathInfo();
 
         if (path == "")
@@ -298,7 +298,7 @@ int main (int argc, char *argv[])
         path = path + "/libinjection_2.so";
 
         int e2 = setenv("CUDA_INJECTION64_PATH", path.c_str(), 1);
-        std::cout << "ENV1 status: " << e1 << ", value: " << getenv("INJECTION_KERNEL_COUNT")
+        std::cout << "ENV1 status: " << e1 << ", INJECTION_FLUSH_MS=" << getenv("INJECTION_FLUSH_MS")
                   << "\nENV2 status: " << e2 << ", value: " << getenv("CUDA_INJECTION64_PATH") << "\n";
     }
     else
