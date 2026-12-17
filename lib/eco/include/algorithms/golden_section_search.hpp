@@ -47,27 +47,18 @@ class GoldenSectionSearchAlgorithm : public SearchAlgorithm
         bool measureR = true;
 
         PowAndPerfResult tmp = reference;
-        const int repeats = device->searchSampleRepeats() < 1 ? 1 : device->searchSampleRepeats();
-        auto measureCandidate = [&](int limitMicro) {
-            device->setPowerLimitInMicroWatts(static_cast<unsigned long>(limitMicro));
-            PowAndPerfResult acc;
-            for (int r = 0; r < repeats; ++r)
-            {
-                auto sample = sampleAndAccumulatePowAndPerfForGivenPeriod(
-                    tuningTimeWindowInMilliSeconds * 1000,
-                    powerSamplingPeriodInMilliSeconds,
-                    deviceState,
-                    trigger,
-                    procStatus,
-                    childProcID,
-                    logger);
-                logger.logPowerLogLine(deviceState, sample, reference);
-                if (r == 0) acc = sample;
-                else acc += sample;
-                waitpid(childProcID, &procStatus, WNOHANG);
-                if (!procStatus) break;
-            }
-            return acc;
+        auto measure = [&](int limitMicro) {
+            return measureCandidate(
+                static_cast<unsigned long>(limitMicro),
+                device,
+                deviceState,
+                trigger,
+                reference,
+                procStatus,
+                childProcID,
+                powerSamplingPeriodInMilliSeconds,
+                tuningTimeWindowInMilliSeconds,
+                logger);
         };
 
         while ((b - a) > EPSILON)
@@ -76,12 +67,12 @@ class GoldenSectionSearchAlgorithm : public SearchAlgorithm
           auto fL = tmp;
           if (measureL)
           {
-            fL = measureCandidate(leftCandidateInMicroiWatts);
+            fL = measure(leftCandidateInMicroiWatts);
           }
           auto fR = tmp;
           if (measureR)
           {
-            fR = measureCandidate(rightCandidateInMicroWatts);
+            fR = measure(rightCandidateInMicroWatts);
           }
 
           if (!criterion.isBetter(fL, fR, reference)) {

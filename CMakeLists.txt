@@ -55,7 +55,6 @@ set(COMMON_LIBS
     dl
     pthread
     boost_iostreams
-    boost_system
     boost_filesystem
     boost_program_options
     yaml-cpp

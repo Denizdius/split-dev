@@ -571,7 +571,9 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                                 auto scoreOf = [&](PowAndPerfResult& sample) {
                                     if (targerMetric == TargetMetric::MIN_M_PLUS)
                                         sample.checkPlusMetric(referenceRun, cfg_.k_);
-                                    if (targerMetric == TargetMetric::MIN_E) return sample.getEnergyPerInstr();
+                                    if (targerMetric == TargetMetric::MIN_E ||
+                                        targerMetric == TargetMetric::MIN_E_WITH_PERF_LIMIT)
+                                        return sample.getEnergyPerInstr();
                                     if (targerMetric == TargetMetric::MIN_E_X_T) return sample.getEnergyTimeProd();
                                     return sample.myPlusMetric_;
                                 };

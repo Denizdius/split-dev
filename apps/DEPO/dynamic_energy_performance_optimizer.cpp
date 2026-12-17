@@ -143,7 +143,7 @@ void cleanArgv(int& argc, char* argv[])
             std::string(flag).substr(0,6) == "--gpu="
             )
         {
-            for (int i = 1; i < argc -1; i++)
+            for (int i = idx; i < argc - 1; i++)
             {
                 argv[i] = argv[i+1];
             }
@@ -153,7 +153,7 @@ void cleanArgv(int& argc, char* argv[])
         else if (flag == "--gpu" || flag == "--max-perf-loss")
         {
             // erase two args: the flag and the value
-            for (int i = 1; i < argc -2; i++)
+            for (int i = idx; i < argc - 2; i++)
             {
                 argv[i] = argv[i+2];
             }

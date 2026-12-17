@@ -66,4 +66,40 @@ class SearchAlgorithm
 
       return resultAccumulator;
     }
+
+    // Applies the cap, measures it searchSampleRepeats() times and returns the
+    // accumulated result. Every repeat is logged against the reference run.
+    static PowAndPerfResult measureCandidate(
+      unsigned long limitInMicroWatts,
+      std::shared_ptr<Device>& device,
+      DeviceStateAccumulator& deviceState,
+      Trigger& trigger,
+      const PowAndPerfResult& reference,
+      int& procStatus,
+      int childProcID,
+      int powerSamplingPeriodInMilliSeconds,
+      int tuningTimeWindowInMilliSeconds,
+      Logger& logger)
+    {
+      device->setPowerLimitInMicroWatts(limitInMicroWatts);
+      const int repeats = device->searchSampleRepeats() < 1 ? 1 : device->searchSampleRepeats();
+      PowAndPerfResult accumulated;
+      for (int r = 0; r < repeats; ++r)
+      {
+        auto sample = sampleAndAccumulatePowAndPerfForGivenPeriod(
+          tuningTimeWindowInMilliSeconds * 1000,
+          powerSamplingPeriodInMilliSeconds,
+          deviceState,
+          trigger,
+          procStatus,
+          childProcID,
+          logger);
+        logger.logPowerLogLine(deviceState, sample, reference);
+        if (r == 0) accumulated = sample;
+        else accumulated += sample;
+        waitpid(childProcID, &procStatus, WNOHANG);
+        if (!procStatus) break;
+      }
+      return accumulated;
+    }
 };
