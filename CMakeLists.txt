@@ -55,7 +55,6 @@ set(COMMON_LIBS
     dl
     pthread
     boost_iostreams
-    boost_system
     boost_filesystem
     boost_program_options
     yaml-cpp
@@ -110,3 +109,19 @@ add_test(
     COMMAND test_xpu
     )
 endif()
+
+# CPU-only unit tests: no GPU/RAPL hardware needed.
+enable_testing()
+
+add_executable(test_optimization_criterion tests/test_optimization_criterion.cpp)
+target_include_directories(test_optimization_criterion PRIVATE ${CMAKE_SOURCE_DIR}/lib/eco/include)
+target_link_libraries(test_optimization_criterion eco ${COMMON_LIBS})
+add_dependencies(test_optimization_criterion eco pcm)
+add_test(NAME test_optimization_criterion COMMAND test_optimization_criterion)
+
+add_executable(test_search_algorithms tests/test_search_algorithms.cpp)
+target_include_directories(test_search_algorithms PRIVATE ${CMAKE_SOURCE_DIR}/lib/eco/include)
+target_compile_definitions(test_search_algorithms PRIVATE SPLIT_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_link_libraries(test_search_algorithms eco ${COMMON_LIBS})
+add_dependencies(test_search_algorithms eco pcm)
+add_test(NAME test_search_algorithms COMMAND test_search_algorithms)
