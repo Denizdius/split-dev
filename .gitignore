@@ -1,0 +1,24 @@
+pcm/libPCM.a
+*.o
+*.so
+*.csv
+*.png
+*.x
+*.a
+cpu_params.txt
+redirected.txt
+.vscode/*
+EP_stdout.txt
+redirected_GPC.txt
+default_limits_dump.txt
+build/*
+*cpu_experiment_*
+*gpu_experiment_*
+minibenchmarks/openmp/fft
+minibenchmarks/openmp/heat
+minibenchmarks/openmp/integrate
+
+# DEPO runtime kernel counter files
+kernels_count
+kernels_count.*
+kernels_gpu_*
