@@ -47,8 +47,12 @@ bool PowAndPerfResult::isRightBetter(PowAndPerfResult& right, TargetMetric mode)
     }
 }
 
-double PowAndPerfResult::checkPlusMetric(PowAndPerfResult ref, double k) {
-    myPlusMetric_ = (1.0/k) * (ref.getInstrPerSecond()/getInstrPerSecond()) *
-                    ((k-1.0) * (averageCorePowerInWatts_ / ref.averageCorePowerInWatts_) + 1.0);
+double PowAndPerfResult::computePlusMetric(const PowAndPerfResult& ref, double k) const {
+    return (1.0/k) * (ref.getInstrPerSecond()/getInstrPerSecond()) *
+           ((k-1.0) * (averageCorePowerInWatts_ / ref.averageCorePowerInWatts_) + 1.0);
+}
+
+double PowAndPerfResult::checkPlusMetric(const PowAndPerfResult& ref, double k) {
+    myPlusMetric_ = computePlusMetric(ref, k);
     return myPlusMetric_;
 }

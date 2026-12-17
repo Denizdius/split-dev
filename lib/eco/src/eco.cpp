@@ -21,8 +21,11 @@
 #include <cmath>
 #include <sstream>
 #include "eco.hpp"
+#include "child_status.hpp"
 #include "devices/abstract_device.hpp"
 #include <sys/wait.h>
+#include <csignal>
+#include <unistd.h>
 #include <sys/stat.h>
 #include <cerrno>
 #include <cstring>
@@ -97,7 +100,51 @@ Eco::Eco(std::shared_ptr<Device> d) :
     device_->setSearchSampleRepeats(cfg_.testPhaseRepeats_);
 }
 
+namespace {
+// pid of the monitored app while one is running (0 otherwise); read by the signal watcher.
+std::atomic<pid_t> g_monitoredChild {0};
+}
+
+void Eco::blockTerminationSignals()
+{
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGINT);
+    sigaddset(&set, SIGTERM);
+    pthread_sigmask(SIG_BLOCK, &set, nullptr);
+}
+
+void Eco::installSignalHandling()
+{
+    if (signalThread_.joinable()) return;
+    blockTerminationSignals(); // also covers callers that skipped the early call
+    signalThread_ = std::thread([this] {
+        sigset_t set;
+        sigemptyset(&set);
+        sigaddset(&set, SIGINT);
+        sigaddset(&set, SIGTERM);
+        const timespec timeout {0, 200 * 1000 * 1000};
+        while (!signalThreadStop_.load())
+        {
+            const int sig = sigtimedwait(&set, nullptr, &timeout);
+            if (sig < 0) continue; // timeout or EINTR
+            const pid_t child = g_monitoredChild.load();
+            if (child > 0) kill(child, sig);
+            const char msg[] = "\n[DEPO] Termination signal received: restoring default power limits.\n";
+            if (write(STDERR_FILENO, msg, sizeof(msg) - 1) < 0) { /* ignore */ }
+            // The main thread may be applying a cap right now; restore twice to cover it.
+            device_->restoreDefaultLimits();
+            usleep(200 * 1000);
+            device_->restoreDefaultLimits();
+            modifyWatchdog(defaultWatchdog);
+            _exit(128 + sig);
+        }
+    });
+}
+
 Eco::~Eco() {
+    signalThreadStop_.store(true);
+    if (signalThread_.joinable()) signalThread_.join();
     device_->restoreDefaultLimits();
     modifyWatchdog(defaultWatchdog);
 }
@@ -150,6 +197,11 @@ using MS = std::chrono::milliseconds;
 void Eco::singleAppRunAndPowerSample(char* const* argv) {
     devStateGlobal_.resetState();
 
+    // Un-mute on every way out, so the next search phase prints to the console again.
+    struct ConsoleMuteGuard {
+        Logger& logger; bool active;
+        ~ConsoleMuteGuard() { if (active) logger.setMuteConsole(false); }
+    } muteGuard {logger_, device_->getNumSubdevices() > 1};
     if (device_->getNumSubdevices() > 1)
     {
         logger_.setMuteConsole(true); // avoid duplicate lines from BothStream (console + file)
@@ -171,6 +223,7 @@ void Eco::singleAppRunAndPowerSample(char* const* argv) {
         close(fd);
         return;
     }
+    g_monitoredChild.store(childProcId);
 
     if (childProcId == 0) {
         // Child process
@@ -204,6 +257,8 @@ void Eco::singleAppRunAndPowerSample(char* const* argv) {
                 {
                     // child process failed for some reason so we may stop the STEP application
                     std::cout << "Terminating StEP due to unsuccesful monitored app execution (exit code: " << exitCode << ")\n";
+                    g_monitoredChild.store(0);
+                    device_->restoreDefaultLimits();
                     std::exit(exitCode);
                 }
             } else if (WIFSIGNALED(status)) {
@@ -216,6 +271,7 @@ void Eco::singleAppRunAndPowerSample(char* const* argv) {
         }
     }
 
+    g_monitoredChild.store(0);
     close(fd);
 }
 
@@ -293,11 +349,11 @@ void Eco::reportResult(double waitTime, double testTime) {
 }
 
 void Eco::waitForTuningTrigger(int& status, int childPID) {
-    waitpid(childPID, &status, WNOHANG);
+    updateChildStatus(childPID, status);
     // Fallback baseline for immediate modes: if perf counter never increments (e.g., injection disabled),
     // allow tuning to start once filtered power rises noticeably over its initial baseline.
     double baselineFilteredPowerW = -1.0;
-    const double powerRiseEpsilonW = 5.0; // minimal rise above baseline to consider activity
+    const double powerRiseEpsilonW = cfg_.tuningStartPowerRiseW_; // minimal rise above baseline to consider activity
     const auto waitStartedAt = std::chrono::steady_clock::now();
     // About 2 seconds of back-to-back samples that each saw new kernels.
     const int persistentSamplesNeeded = std::max(
@@ -306,7 +362,7 @@ void Eco::waitForTuningTrigger(int& status, int childPID) {
     {
         auto papResult = checkPowerAndPerformance(cfg_.usTestPhasePeriod_);
         (void)papResult;
-        waitpid(childPID, &status, WNOHANG);
+        updateChildStatus(childPID, status);
         if (!status)
         {
             break;
@@ -316,6 +372,15 @@ void Eco::waitForTuningTrigger(int& status, int childPID) {
         if (cfg_.tuningStartDelaySec_ > 0 && elapsedSec < cfg_.tuningStartDelaySec_)
         {
             continue;
+        }
+        const bool persistentMode = cfg_.persistentKernelTrigger_ && !cfg_.doWaitPhase_;
+        if (persistentMode && cfg_.persistentKernelMaxWaitSec_ > 0
+            && elapsedSec >= cfg_.persistentKernelMaxWaitSec_)
+        {
+            std::cerr << "[DEPO] Warning: --persistent-kernel saw no sustained kernel activity within "
+                      << cfg_.persistentKernelMaxWaitSec_
+                      << " s (persistentKernelMaxWaitSec); starting tuning anyway.\n";
+            break;
         }
         // The wait phase keeps its own steady-power rule. Persistent kernels
         // replace the immediate-mode trigger, which otherwise fires while the model is loading.
@@ -339,7 +404,9 @@ void Eco::waitForTuningTrigger(int& status, int childPID) {
         // compared to the first observed value, proceed to tuning even without perf-counter activity.
         if (!cfg_.doWaitPhase_)
         {
-            const double currentFilteredPowerW = trigger_.getCurrentFilteredPowerInWatts();
+            // Trigger GPU power (GPU0 on multi-GPU), not the sum over GPUs: a summed
+            // reading moves by more than the threshold from noise alone.
+            const double currentFilteredPowerW = device_->getTriggerPowerInWatts();
             if (baselineFilteredPowerW < 0.0)
             {
                 baselineFilteredPowerW = currentFilteredPowerW;
@@ -376,6 +443,11 @@ void Eco::execPhase(
     }
     printLine();
     // Console: print per-subdevice current powers when applicable
+    // Un-mute on every way out, so the next search phase prints to the console again.
+    struct ConsoleMuteGuard {
+        Logger& logger; bool active;
+        ~ConsoleMuteGuard() { if (active) logger.setMuteConsole(false); }
+    } muteGuard {logger_, device_->getNumSubdevices() > 1};
     if (device_->getNumSubdevices() > 1)
     {
         logger_.setMuteConsole(true); // avoid duplicate lines from BothStream (console + file)
@@ -391,7 +463,7 @@ void Eco::execPhase(
         {
             printMultiGpuMonitoringRow(device_, devStateGlobal_.getTimeSinceObjectCreation());
         }
-        waitpid(childPID, &status, WNOHANG);
+        updateChildStatus(childPID, status);
         if (external_trigger_flag.load())
         {
             std::cout << "[INFO] External trigger received during execution phase. Re-tuning parameters...\n";
@@ -426,6 +498,13 @@ int Eco::mainAppProcess(char* const* argv, int& stdoutFileDescriptor)
         abort();
     }
     close(stdoutFileDescriptor);
+
+    // the monitored app must not inherit the blocked termination signals
+    sigset_t unblock;
+    sigemptyset(&unblock);
+    sigaddset(&unblock, SIGINT);
+    sigaddset(&unblock, SIGTERM);
+    pthread_sigmask(SIG_UNBLOCK, &unblock, nullptr);
 
     int execStatus = execvp(argv[1], argv+1);
     validateExecStatus(execStatus);
@@ -465,6 +544,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
     double waitTime = 0.0, testTime = 0.0;
     int bestResultCapInMicroWatts = -1;
     pid_t childProcId = fork();
+    g_monitoredChild.store(childProcId > 0 ? childProcId : 0);
     if (childProcId >= 0) //fork successful
     {
         if (childProcId == 0) // child process
@@ -489,7 +569,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                 algorithm = GoldenSectionSearchAlgorithm();
             }
             //----------------------------------------------------------------------------
-            const OptimizationCriterion criterion(targerMetric, maxPerformanceLoss);
+            const OptimizationCriterion criterion(targerMetric, maxPerformanceLoss, cfg_.k_);
             PowAndPerfResult referenceRun;
             std::vector<unsigned long> keptCapsMicro;
             auto depoLog = [&](const std::string& msg) {
@@ -537,12 +617,18 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                         {
                             if (resume) narrowToKept(static_cast<double>(caps[gi]) / 1e6);
                             m->beginPerGpuSearchSession(gi, caps);
+                            // Earlier GPUs are already capped, so re-measure the reference for this GPU.
+                            // Measured inside the session so its applied cap is this GPU's cap, not the
+                            // average across GPUs (the algorithms return it if nothing beats it).
+                            const PowAndPerfResult gpuReference =
+                                checkPowerAndPerformance(cfg_.referenceRunMultiplier_ * cfg_.usTestPhasePeriod_);
+                            logger_.logPowerLogLine(devStateGlobal_, gpuReference);
                             const unsigned bestMicro = algorithm(
                                 device_,
                                 devStateGlobal_,
                                 trigger_,
                                 criterion,
-                                referenceRun,
+                                gpuReference,
                                 status,
                                 childProcId,
                                 cfg_.msPause_,
@@ -569,13 +655,11 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                             if (hi > lo + 1000000UL)
                             {
                                 auto scoreOf = [&](PowAndPerfResult& sample) {
-                                    if (targerMetric == TargetMetric::MIN_M_PLUS)
-                                        sample.checkPlusMetric(referenceRun, cfg_.k_);
                                     if (targerMetric == TargetMetric::MIN_E ||
                                         targerMetric == TargetMetric::MIN_E_WITH_PERF_LIMIT)
                                         return sample.getEnergyPerInstr();
                                     if (targerMetric == TargetMetric::MIN_E_X_T) return sample.getEnergyTimeProd();
-                                    return sample.myPlusMetric_;
+                                    return sample.computePlusMetric(referenceRun, cfg_.k_);
                                 };
                                 auto splitSample = checkPowerAndPerformance(cfg_.usTestPhasePeriod_);
                                 logger_.logPowerLogLine(devStateGlobal_, splitSample, referenceRun);
@@ -671,6 +755,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
         // TODO: handle errors
         // return 1;
     }
+    g_monitoredChild.store(0);
     reportResult(waitTime, testTime);
     double totalTimeInSeconds = devStateGlobal_.getTimeSinceReset<std::chrono::milliseconds>() / 1000.0;
     std::cout << "[INFO] actual total time " << totalTimeInSeconds << "\n";
@@ -801,7 +886,6 @@ void Eco::plotPowerLog(std::optional<FinalPowerAndPerfResult> results, std::stri
         // Produce average_result.csv and summed_results.csv
         // Here we approximate averages over entire run using totals from devStateGlobal_
         double totalTime = devStateGlobal_.getTimeSinceReset<std::chrono::milliseconds>() / 1000.0;
-        double totalPowerAll = device_->getCurrentPowerInWatts(std::nullopt); // instantaneous, but we use energy totals below for accurate
         // Use overall energy as sum energy; average power is sum_energy / time; average per GPU is that divided by N
         // Since DeviceStateAccumulator currently integrates summed power for all subdevices (MultiCuda sums),
         // treat energySinceReset as total energy across GPUs.

@@ -96,4 +96,6 @@ private:
     std::shared_ptr<Device> device_;
     PowerAndPerfState prev_, curr_, next_;
     double totalEnergySinceReset_ {0.0};
+    // kernels counted between curr_ and next_ (drop-safe, see sample())
+    unsigned long long kernelsDelta_ {0};
 };

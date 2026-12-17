@@ -79,16 +79,27 @@ int main()
         CHECK(!strict.isFeasible(make(920.0, 1.0, 50.0), ref));
     }
 
-    // MIN_M_PLUS compares myPlusMetric_ (lower wins).
-    // NOTE: myPlusMetric_ is never computed by the library (stays at 1.0), so
-    // only the raw comparison on explicitly set values is exercised here.
+    // MIN_M_PLUS (EDS): lower plus metric relative to the reference wins.
+    // The metric is computed inside isBetter; nobody calls checkPlusMetric.
     {
-        OptimizationCriterion c(TargetMetric::MIN_M_PLUS);
-        auto a = make(1000.0, 1.0, 100.0);
-        auto b = make(1000.0, 1.0, 100.0);
-        b.myPlusMetric_ = 0.5;
-        CHECK(c.isBetter(a, b, ref));
-        CHECK(!c.isBetter(b, a, ref));
+        OptimizationCriterion c(TargetMetric::MIN_M_PLUS, 0.03, 2.0);
+        // Candidate: 5% slower but 40% less power -> clearly better EDS.
+        const PowAndPerfResult good(950.0, 1.0, 100.0, 60.0, 60.0, 0.0, 0.0);
+        // Candidate: same speed, higher power -> worse than reference.
+        const PowAndPerfResult bad(1000.0, 1.0, 100.0, 150.0, 150.0, 0.0, 0.0);
+        CHECK(c.isBetter(ref, good, ref));
+        CHECK(!c.isBetter(good, ref, ref));
+        CHECK(!c.isBetter(ref, bad, ref));
+        CHECK(c.isBetter(bad, good, ref));
+        // Reference against itself is neutral (metric 1.0): not better than itself.
+        CHECK(!c.isBetter(ref, ref, ref));
+        CHECK(std::abs(ref.computePlusMetric(ref, 2.0) - 1.0) < 1e-12);
+        // Evaluation did not mutate the cached metric.
+        CHECK(good.myPlusMetric_ == 1.0);
+        // k is honoured: with k=1 the metric is only the slowdown, so the
+        // slower low-power candidate is no longer better.
+        OptimizationCriterion c1(TargetMetric::MIN_M_PLUS, 0.03, 1.0);
+        CHECK(!c1.isBetter(ref, good, ref));
     }
 
     return TEST_RESULT();
