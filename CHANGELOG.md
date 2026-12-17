@@ -15,6 +15,9 @@ see the versioning policy in the README.
 - `testPhaseRepeats` config parameter: repeated test phases accumulated per search candidate.
 - `tuningStartDelaySec` config parameter: delay before the first reference window and search.
 - Per-GPU power logs `power_log_gpuN.csv` with per-GPU plots, and `average_result.csv` and `summed_results.csv` for multi-GPU runs.
+- `persistentKernelMaxWaitSec` config parameter (default 300, 0 = forever): `--persistent-kernel` warns on stderr and starts tuning anyway after this wait.
+- `tuningStartPowerRiseW` config parameter (default 5): power-rise fallback for starting tuning, now measured on the trigger GPU (GPU0 on multi-GPU) rather than the summed power.
+- `--async` re-measures the reference run before each GPU's search, so later GPUs are not compared against a reference taken while earlier GPUs were already capped.
 - `configs/llm_vllm.yaml` profile for vLLM/LLM runs (`tuningStartDelaySec: 60`).
 
 ### Changed

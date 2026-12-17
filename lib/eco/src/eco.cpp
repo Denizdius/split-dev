@@ -297,7 +297,7 @@ void Eco::waitForTuningTrigger(int& status, int childPID) {
     // Fallback baseline for immediate modes: if perf counter never increments (e.g., injection disabled),
     // allow tuning to start once filtered power rises noticeably over its initial baseline.
     double baselineFilteredPowerW = -1.0;
-    const double powerRiseEpsilonW = 5.0; // minimal rise above baseline to consider activity
+    const double powerRiseEpsilonW = cfg_.tuningStartPowerRiseW_; // minimal rise above baseline to consider activity
     const auto waitStartedAt = std::chrono::steady_clock::now();
     // About 2 seconds of back-to-back samples that each saw new kernels.
     const int persistentSamplesNeeded = std::max(
@@ -316,6 +316,15 @@ void Eco::waitForTuningTrigger(int& status, int childPID) {
         if (cfg_.tuningStartDelaySec_ > 0 && elapsedSec < cfg_.tuningStartDelaySec_)
         {
             continue;
+        }
+        const bool persistentMode = cfg_.persistentKernelTrigger_ && !cfg_.doWaitPhase_;
+        if (persistentMode && cfg_.persistentKernelMaxWaitSec_ > 0
+            && elapsedSec >= cfg_.persistentKernelMaxWaitSec_)
+        {
+            std::cerr << "[DEPO] Warning: --persistent-kernel saw no sustained kernel activity within "
+                      << cfg_.persistentKernelMaxWaitSec_
+                      << " s (persistentKernelMaxWaitSec); starting tuning anyway.\n";
+            break;
         }
         // The wait phase keeps its own steady-power rule. Persistent kernels
         // replace the immediate-mode trigger, which otherwise fires while the model is loading.
@@ -339,7 +348,9 @@ void Eco::waitForTuningTrigger(int& status, int childPID) {
         // compared to the first observed value, proceed to tuning even without perf-counter activity.
         if (!cfg_.doWaitPhase_)
         {
-            const double currentFilteredPowerW = trigger_.getCurrentFilteredPowerInWatts();
+            // Trigger GPU power (GPU0 on multi-GPU), not the sum over GPUs: a summed
+            // reading moves by more than the threshold from noise alone.
+            const double currentFilteredPowerW = device_->getTriggerPowerInWatts();
             if (baselineFilteredPowerW < 0.0)
             {
                 baselineFilteredPowerW = currentFilteredPowerW;
@@ -536,13 +547,17 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                         for (size_t gi = 0; gi < m->getNumSubdevices() && status; ++gi)
                         {
                             if (resume) narrowToKept(static_cast<double>(caps[gi]) / 1e6);
+                            // Earlier GPUs are already capped, so re-measure the reference for this GPU.
+                            const PowAndPerfResult gpuReference =
+                                checkPowerAndPerformance(cfg_.referenceRunMultiplier_ * cfg_.usTestPhasePeriod_);
+                            logger_.logPowerLogLine(devStateGlobal_, gpuReference);
                             m->beginPerGpuSearchSession(gi, caps);
                             const unsigned bestMicro = algorithm(
                                 device_,
                                 devStateGlobal_,
                                 trigger_,
                                 criterion,
-                                referenceRun,
+                                gpuReference,
                                 status,
                                 childProcId,
                                 cfg_.msPause_,

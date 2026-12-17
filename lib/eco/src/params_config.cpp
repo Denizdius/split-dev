@@ -53,6 +53,10 @@ void ParamsConfig::printConfigExplained()
             << repeatTuningPeriodInSec_ << " seconds.\n";
     std::cout << "\tFirst tuning window waits "
             << tuningStartDelaySec_ << " seconds before it can start.\n";
+    std::cout << "\t--persistent-kernel waits at most "
+            << persistentKernelMaxWaitSec_ << " seconds for kernel activity (0 = forever).\n";
+    std::cout << "\tImmediate-mode power-rise trigger: "
+            << tuningStartPowerRiseW_ << " W on the trigger GPU.\n";
     std::cout << "\tEach search candidate accumulates "
             << testPhaseRepeats_ << " test phase(s).\n";
     std::cout << "\t--keep-cap searches within "
@@ -91,6 +95,14 @@ void ParamsConfig::loadConfig()
     if (config["keepCapBandW"])
     {
         keepCapBandW_ = config["keepCapBandW"].as<int>();
+    }
+    if (config["persistentKernelMaxWaitSec"])
+    {
+        persistentKernelMaxWaitSec_ = config["persistentKernelMaxWaitSec"].as<int>();
+    }
+    if (config["tuningStartPowerRiseW"])
+    {
+        tuningStartPowerRiseW_ = config["tuningStartPowerRiseW"].as<double>();
     }
     referenceRunMultiplier_ = config["referenceRunMultiplier"].as<int>();
     usTestPhasePeriod_ = msTestPhasePeriod_ * 1000;
