@@ -17,6 +17,7 @@
 
 std::unordered_map<std::string, std::tuple<unsigned, unsigned>> known_devices_power;
 std::unordered_map<std::string, std::tuple<unsigned, unsigned>> known_devices_current;
+std::unordered_map<std::string, std::tuple<unsigned, unsigned>> known_devices_defaults; // <default_watts, default_amperes>
 
 static void run_gemm(ze_kernel_handle_t        kernel,
                      ze_device_handle_t        device,
@@ -329,10 +330,45 @@ bool test_xpu_reset_and_perf_counter(int devID)
     return true;
 }
 
+bool test_xpu_default_limits(int devID)
+{
+    auto xpu_device = std::make_unique<XPUDevice>(devID);
+    auto key = xpu_device->getName();
+
+    if (known_devices_defaults.find(key) == known_devices_defaults.end())
+    {
+        LOG_ERROR("Unsupported device: {}", key);
+        return false;
+    }
+
+    unsigned expectedDefaultWatts;
+    unsigned expectedDefaultAmperes;
+    std::tie(expectedDefaultWatts, expectedDefaultAmperes) = known_devices_defaults[key];
+
+    auto actualDefaultWatts   = static_cast<unsigned>(xpu_device->getDefaultPowerLimitInWatts());
+    auto actualDefaultAmperes = static_cast<unsigned>(xpu_device->getDefaultPowerLimitInAmperes());
+
+    if (actualDefaultWatts != expectedDefaultWatts)
+    {
+        LOG_ERROR("Default power limit mismatch: expected {} W, got {} W", expectedDefaultWatts, actualDefaultWatts);
+        return false;
+    }
+
+    if (actualDefaultAmperes != expectedDefaultAmperes)
+    {
+        LOG_ERROR("Default current limit mismatch: expected {} A, got {} A", expectedDefaultAmperes, actualDefaultAmperes);
+        return false;
+    }
+
+    LOG_INFO("Default limits OK: {} W, {} A", actualDefaultWatts, actualDefaultAmperes);
+    return true;
+}
+
 void init_devices_data()
 {
     known_devices_power["Intel(R) Data Center GPU Max 1100"]   = std::make_tuple(150, 300);
     known_devices_current["Intel(R) Data Center GPU Max 1100"] = std::make_tuple(14, 48);
+    known_devices_defaults["Intel(R) Data Center GPU Max 1100"] = std::make_tuple(300, 36);
 }
 
 int main()
@@ -341,6 +377,7 @@ int main()
     init_devices_data();
 
     CHECK(test_init_eco_xpu_device(0));
+    CHECK(test_xpu_default_limits(0));             // Default limits: 300W, 36A
     CHECK(test_xpu_min_max_limits(0, false));  // Power limit: sustained (watts)
     CHECK(test_xpu_min_max_limits(0, true));   // Power limit: peak (amperes)
     CHECK(test_xpu_power_limit_resetting(0));

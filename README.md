@@ -7,7 +7,12 @@ Some features might change in the future, some features might be removed when pa
 
 Welcome to Software Power Limiting Tools repository - an open source collection of tools designed
 for supporting energy-aware high-performance computing.
-So far the repository supports Intel based CPUs and NVIDIA GPUs.
+So far the repository includes backends for Intel CPUs, NVIDIA GPUs, and Intel XPUs. See the
+[hardware support matrix](docs/hardware-support.md) for build modes and validation notes.
+
+The project version is defined by CMake. Releases use Semantic Versioning and are tagged as
+`vMAJOR.MINOR.PATCH` (for example, `v0.1.0`). Until the first stable release, the `0.x.y` series
+may include breaking changes.
 
 ## The tools available at the moment:
 1. Static Energy Profiler (StEP) `./build/StEP`
@@ -27,7 +32,7 @@ and as a result produces the report of the best power cap with respect to 3 pred
 Since Intel CPUs don't have clear minimal power limit value the tool it is exploring the power limits range between
 the idle consumption power limit level (measured prior to application execution) and default power cap value
 (usually the same as maximal available power limit value). The power limits are examined with Linear Search method,
-starting from the highest value, with decrement defined percentage-wise by the user in the `params.conf` file.
+starting from the highest value, with decrement defined percentage-wise by the user in the `config.yaml` file.
 
 The details of the tool for CPU might be found in the paper:
 
@@ -79,6 +84,23 @@ cmake ..
 make
 ```
 
+### Building without a GPU backend
+To build the CPU tools without requiring CUDA, configure with both GPU backends disabled:
+
+```bash
+cmake -DWITH_CUDA=OFF -DWITH_XPU=OFF ..
+```
+
+This keeps the Intel CPU tools, including StEP and DEPO, and omits GPU support.
+
+### Building for NVIDIA CUDA
+CUDA support is enabled by default. CMake locates the CUDA Toolkit and NVML development files;
+if CUDA is installed in a non-standard location, pass its root directory:
+
+```bash
+cmake -DWITH_CUDA=ON -DCUDAToolkit_ROOT=/path/to/cuda ..
+```
+
 ### Building for Intel XPU
 #### Make build directory
 ```
@@ -87,12 +109,12 @@ cd build
 ```
 #### Configure
 ```
-cmake -DWITH_XPU=ON ..
+cmake -DWITH_CUDA=OFF -DWITH_XPU=ON ..
 ```
 ###### If you have Level Zero installed in custom location, you can specify it with LIBZE_LOADER_PATH:
 
 ```
-cmake ../ -DWITH_XPU=ON -DLIBZE_LOADER_PATH=<custom directory with libze_loader.so>
+cmake ../ -DWITH_CUDA=OFF -DWITH_XPU=ON -DLIBZE_LOADER_PATH=<custom directory with libze_loader.so>
 ```
 
 #### Testing
@@ -156,9 +178,13 @@ When using the GPU backend, DEPO accepts a single device id or a comma-separated
 
 - **Single GPU (`--gpu` with one id):** One NVIDIA device is controlled; power limits and kernel-activity tracing follow the same model as in the original DEPO GPU workflow.
 
-- **Multi-GPU without `--async`:** All listed GPUs receive the **same** enforced power limit at each tuning step (one scalar cap applied to every selected device via NVML). The CUPTI injection library still drives the shared `kernels_count` signal used for online performance tracing in the usual way.
+- **Multi-GPU without `--async`:** All listed GPUs receive the **same** enforced power limit at each tuning step (one scalar cap applied to every selected device via NVML). The CUPTI injection library writes one `kernels_count.<pid>` file per process and DEPO sums them for online performance tracing, so several worker processes do not overwrite each other.
 
 - **Multi-GPU with `--async`:** Only meaningful when **at least two** GPU ids are given (if you pass `--async` with a single GPU, DEPO warns and behaves as without `--async`). Here DEPO enables **independent** NVML power limits per listed GPU. The chosen search algorithm (**Linear Search** or **Golden Section Search**) is run **once per GPU in order**: while one GPU is being swept, the others keep the current baseline caps, so the final limits **may differ** between devices. The reported scalar cap in summaries corresponds to the **average** of the per-GPU micro-watt limits; the execution phase applies the **full** per-GPU cap vector. This `--async` flag is **not** the same mechanism as the experimental external trigger file described in the “Experimental asynchronous Tuning” subsection below.
+
+- **Other flags:** `--pair-check` (with `--async`) compares the split caps with both GPUs at the lower cap before the execution phase; `--keep-cap` keeps the caps after the execution phase and searches the next period within `keepCapBandW` watts of them; `--persistent-kernel` starts tuning only after kernel activity persists for about 2 seconds; `--log` prints one line per GPU search and per execution phase. The `config.yaml` keys `testPhaseRepeats` and `tuningStartDelaySec` are documented in its comments.
+
+- **Outputs (multi-GPU):** per-GPU `power_log_gpuN.csv` files with per-GPU plots, plus `average_result.csv` and `summed_results.csv`.
 
 - **Build/runtime:** GPU injection requires building the profiling injection library (e.g. under `profiling_injection`) and making its path available to DEPO (see `CUDA_INJECTION64_PATH` / `/tmp/depo_gpu_path` as used in your environment). Power capping still requires appropriate privileges (e.g. `sudo` on typical Linux setups), consistent with other DEPO GPU usage notes in this document.
 
