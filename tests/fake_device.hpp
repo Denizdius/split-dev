@@ -40,6 +40,9 @@ public:
     std::string getDeviceTypeString() const override { return "fake"; }
     void triggerPowerApiSample() override {}
 
+    // Force the raw counter to an absolute value (simulates restart / file reset).
+    void setCounter(unsigned long long v) { advance(); counter_ = static_cast<double>(v); }
+
     // Every cap (micro-watts) passed to setPowerLimitInMicroWatts, in order.
     const std::vector<unsigned long>& setCalls() const { return setCalls_; }
 

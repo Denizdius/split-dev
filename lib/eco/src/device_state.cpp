@@ -49,13 +49,13 @@ DeviceStateAccumulator& DeviceStateAccumulator::sample()
     device_->triggerPowerApiSample();
     // for other devices like NVIDIA it is handled by the API (e.g., NVML)
     // ------------------------------------------------------------------
-    auto perfCounter = device_->getPerfCounter();
-    // Several processes used to overwrite one counter file, so the value
-    // jumped backwards and this unsigned subtraction wrapped to ~2^64.
-    if (perfCounter < curr_.kernelsCount_)
-    {
-        perfCounter = curr_.kernelsCount_;
-    }
+    // The counter can legitimately drop (worker restart, reset() deleting the
+    // count files). A drop starts a new baseline: the new reading is treated
+    // as counted from 0, so the delta is the reading itself. Unsigned
+    // subtraction is only done when it cannot wrap.
+    const unsigned long long perfCounter = device_->getPerfCounter();
+    const unsigned long long prevCount = curr_.kernelsCount_;
+    kernelsDelta_ = (perfCounter >= prevCount) ? (perfCounter - prevCount) : perfCounter;
 
     next_ = PowerAndPerfState(
         device_->getCurrentPowerInWatts(std::nullopt),
@@ -86,7 +86,7 @@ double DeviceStateAccumulator::getEnergySinceReset() const
 
 PowAndPerfResult DeviceStateAccumulator::getCurrentPowerAndPerf(std::optional<std::reference_wrapper<Trigger>> trigger) const
 {
-    double perfCounterDelta = (double)(next_.kernelsCount_ - curr_.kernelsCount_);
+    double perfCounterDelta = (double)kernelsDelta_;
     if (trigger.has_value())
     {
         // For multi-GPU devices, Wait Phase should be driven by a single-GPU power signal (device-defined),
