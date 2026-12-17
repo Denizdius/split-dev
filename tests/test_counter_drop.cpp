@@ -1,5 +1,5 @@
 // A kernel-counter drop (worker restart, reset() deleting count files) must
-// start a new baseline instead of freezing the delta at 0 or wrapping.
+// start a new baseline instead of freezing the counter or wrapping.
 #include <memory>
 #include "check.hpp"
 #include "fake_device.hpp"
@@ -20,7 +20,7 @@ int main()
 
     CHECK(step(1000) == 1000.0);   // first reading counted from 0
     CHECK(step(1500) == 500.0);    // normal growth
-    CHECK(step(200) == 200.0);     // drop: new baseline, reading counted from 0
+    CHECK(step(200) == 0.0);       // drop: new baseline, no spike
     CHECK(step(300) == 100.0);     // growth continues from the new baseline
     CHECK(step(300) == 0.0);       // idle
     CHECK(step(0) == 0.0);         // reset to zero

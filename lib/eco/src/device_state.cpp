@@ -50,12 +50,14 @@ DeviceStateAccumulator& DeviceStateAccumulator::sample()
     // for other devices like NVIDIA it is handled by the API (e.g., NVML)
     // ------------------------------------------------------------------
     // The counter can legitimately drop (worker restart, reset() deleting the
-    // count files). A drop starts a new baseline: the new reading is treated
-    // as counted from 0, so the delta is the reading itself. Unsigned
-    // subtraction is only done when it cannot wrap.
+    // count files). A drop starts a new baseline: that one sample counts 0
+    // kernels and later samples are deltas from the new reading. Counting the
+    // whole new reading instead would spike, because on multi-GPU/vLLM the
+    // counter is a sum over several workers' files and only one may have
+    // restarted. Unsigned subtraction is only done when it cannot wrap.
     const unsigned long long perfCounter = device_->getPerfCounter();
     const unsigned long long prevCount = curr_.kernelsCount_;
-    kernelsDelta_ = (perfCounter >= prevCount) ? (perfCounter - prevCount) : perfCounter;
+    kernelsDelta_ = (perfCounter >= prevCount) ? (perfCounter - prevCount) : 0ULL;
 
     next_ = PowerAndPerfState(
         device_->getCurrentPowerInWatts(std::nullopt),

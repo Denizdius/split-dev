@@ -302,6 +302,11 @@ void MultiCudaDevice::restoreDefaultLimits()
 {
   for (size_t i = 0; i < deviceIDs_.size(); ++i)
   {
+    if (defaultPowerLimitInWatts_[i] <= 0.0)
+    {
+      std::cerr << "No known default power limit for GPU " << deviceIDs_[i] << "; leaving its cap as is.\n";
+      continue;
+    }
     unsigned long mw = static_cast<unsigned long>(defaultPowerLimitInWatts_[i] * 1000.0);
     nvmlReturn_t r = nvmlDeviceSetPowerManagementLimit(deviceHandles_[deviceIDs_[i]], mw);
     if (r != NVML_SUCCESS)

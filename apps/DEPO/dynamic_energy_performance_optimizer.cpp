@@ -266,13 +266,21 @@ int main (int argc, char *argv[])
 #ifdef WITH_CUDA
     if (gpuIDs.has_value())
     {
-        if (gpuIDs->size() > 1)
+        try
         {
-            device = std::make_shared<MultiCudaDevice>(*gpuIDs, wantAsyncMultiGpu);
+            if (gpuIDs->size() > 1)
+            {
+                device = std::make_shared<MultiCudaDevice>(*gpuIDs, wantAsyncMultiGpu);
+            }
+            else
+            {
+                device = std::make_shared<CudaDevice>(gpuIDs->front());
+            }
         }
-        else
+        catch (const std::exception& e)
         {
-            device = std::make_shared<CudaDevice>(gpuIDs->front());
+            std::cerr << "[DEPO] GPU setup failed: " << e.what() << "\n";
+            return 1;
         }
 
         int e1 = setenv("INJECTION_KERNEL_COUNT", "1", 1);

@@ -616,11 +616,13 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                         for (size_t gi = 0; gi < m->getNumSubdevices() && status; ++gi)
                         {
                             if (resume) narrowToKept(static_cast<double>(caps[gi]) / 1e6);
+                            m->beginPerGpuSearchSession(gi, caps);
                             // Earlier GPUs are already capped, so re-measure the reference for this GPU.
+                            // Measured inside the session so its applied cap is this GPU's cap, not the
+                            // average across GPUs (the algorithms return it if nothing beats it).
                             const PowAndPerfResult gpuReference =
                                 checkPowerAndPerformance(cfg_.referenceRunMultiplier_ * cfg_.usTestPhasePeriod_);
                             logger_.logPowerLogLine(devStateGlobal_, gpuReference);
-                            m->beginPerGpuSearchSession(gi, caps);
                             const unsigned bestMicro = algorithm(
                                 device_,
                                 devStateGlobal_,

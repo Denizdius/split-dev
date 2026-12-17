@@ -101,6 +101,10 @@ class GoldenSectionSearchAlgorithm : public SearchAlgorithm
           updateChildStatus(childProcID, procStatus);
           if (!procStatus) break;
         }
+        if (!(bestResult.appliedPowerCapInWatts_ > 0.0))
+        {
+            return static_cast<unsigned>(b); // cap read failed; fall back to the bracket's upper end
+        }
         return static_cast<unsigned>(bestResult.appliedPowerCapInWatts_ * 1e6);
     }
     static constexpr float PHI {(sqrt(5) - 1) / 2}; // this is equal 0.618 and it is reverse of 1.618
