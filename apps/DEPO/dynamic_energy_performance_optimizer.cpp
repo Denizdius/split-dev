@@ -283,7 +283,10 @@ int main (int argc, char *argv[])
             return 1;
         }
 
-        int e1 = setenv("INJECTION_KERNEL_COUNT", "1", 1);
+        // Defaults only; a user-provided value wins. The injection library flushes counter files
+        // every INJECTION_FLUSH_MS and additionally every INJECTION_KERNEL_COUNT launches.
+        int e1 = setenv("INJECTION_KERNEL_COUNT", "1000", 0);
+        setenv("INJECTION_FLUSH_MS", "50", 0);
         std::string path = readPathInfo();
 
         if (path == "")
@@ -295,27 +298,8 @@ int main (int argc, char *argv[])
         path = path + "/libinjection_2.so";
 
         int e2 = setenv("CUDA_INJECTION64_PATH", path.c_str(), 1);
-        int e3 = -1;
-        int e4 = -1;
-        if (wantAsyncMultiGpu && gpuIDs->size() > 1)
-        {
-            std::string idList;
-            for (size_t i = 0; i < gpuIDs->size(); ++i)
-            {
-                if (i > 0) idList += ',';
-                idList += std::to_string(gpuIDs->at(i));
-            }
-            e3 = setenv("DEPO_ASYNC_MULTI_GPU", "1", 1);
-            e4 = setenv("DEPO_TARGET_GPU_IDS", idList.c_str(), 1);
-            std::cout << "DEPO async multi-GPU: per-GPU search (stock DEPO algorithm each GPU); target GPU IDs=" << idList << "\n";
-        }
         std::cout << "ENV1 status: " << e1 << ", value: " << getenv("INJECTION_KERNEL_COUNT")
                   << "\nENV2 status: " << e2 << ", value: " << getenv("CUDA_INJECTION64_PATH") << "\n";
-        if (e3 == 0 && e4 == 0)
-        {
-            std::cout << "ENV3 status: " << e3 << ", DEPO_ASYNC_MULTI_GPU=" << getenv("DEPO_ASYNC_MULTI_GPU")
-                      << "\nENV4 status: " << e4 << ", DEPO_TARGET_GPU_IDS=" << getenv("DEPO_TARGET_GPU_IDS") << "\n";
-        }
     }
     else
     {
@@ -399,8 +383,7 @@ int main (int argc, char *argv[])
     {
         unsetenv("INJECTION_KERNEL_COUNT");
         unsetenv("CUDA_INJECTION64_PATH");
-        unsetenv("DEPO_ASYNC_MULTI_GPU");
-        unsetenv("DEPO_TARGET_GPU_IDS");
+        unsetenv("INJECTION_FLUSH_MS");
     }
 #endif
 
