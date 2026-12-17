@@ -131,3 +131,7 @@ target_include_directories(test_counter_drop PRIVATE ${CMAKE_SOURCE_DIR}/lib/eco
 target_link_libraries(test_counter_drop eco ${COMMON_LIBS})
 add_dependencies(test_counter_drop eco pcm)
 add_test(NAME test_counter_drop COMMAND test_counter_drop)
+
+add_executable(test_kernel_counter_files tests/test_kernel_counter_files.cpp)
+target_include_directories(test_kernel_counter_files PRIVATE ${CMAKE_SOURCE_DIR}/lib/eco/include)
+add_test(NAME test_kernel_counter_files COMMAND test_kernel_counter_files)
