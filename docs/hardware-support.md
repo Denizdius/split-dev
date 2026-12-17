@@ -11,6 +11,9 @@ hardware test matrix, so check the notes below before treating a device as verif
 | NVIDIA GPU | Yes | Yes | CUDA and NVML. DEPO GPU requires CUDA compute capability 7.0 or newer (Volta or newer), as noted in the README. | No automated NVIDIA GPU hardware test is configured. |
 | Intel GPU (XPU), including Ponte Vecchio | Yes, build with `-DWITH_CUDA=OFF -DWITH_XPU=ON` | No | Level Zero. XPU support is selected at configure time instead of CUDA; DEPO XPU support is not implemented. | `tests/test_xpu.cpp` contains hardware-dependent checks and expected limits for Intel Data Center GPU Max 1100. The test is only configured in an XPU build and is not evidence of continuous validation. |
 
+DEPO also accepts several NVIDIA GPUs through `--gpu 0,1,...`, with one shared power cap or,
+with `--async`, per-GPU caps. The multi-GPU paths have no automated hardware test either.
+
 ## Intel CPU model handling
 
 The Intel CPU backend contains model handling for Sandy Bridge, Ivy Bridge, Haswell,
