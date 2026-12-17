@@ -84,6 +84,25 @@ int main()
         for (auto c : dev->setCalls()) CHECK(c >= 100000000ul && c <= 250000000ul);
     }
 
+    // GSS with MIN_E must return a cap it actually set on the device.
+    {
+        auto dev = std::make_shared<FakeDevice>(100, 250, ipsOfCap, powerOfCap);
+        std::shared_ptr<Device> base = dev;
+        DeviceStateAccumulator acc(base);
+        Trigger trigger{ParamsConfig()};
+        Logger logger("gssmine");
+        OptimizationCriterion crit(TargetMetric::MIN_E);
+        int procStatus = 1;
+        GoldenSectionSearchAlgorithm gss;
+        const unsigned best = gss(base, acc, trigger, crit, reference, procStatus, child,
+                                  samplingMs, windowMs, logger);
+        std::printf("gss(MIN_E): best=%u uW, calls=%zu\n", best, dev->setCalls().size());
+        CHECK(!dev->setCalls().empty());
+        bool wasSet = false;
+        for (auto c : dev->setCalls()) wasSet = wasSet || (c == best);
+        CHECK(wasSet);
+    }
+
     kill(child, SIGKILL);
     waitpid(child, nullptr, 0);
     fs::current_path("/");

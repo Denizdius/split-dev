@@ -489,7 +489,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                 algorithm = GoldenSectionSearchAlgorithm();
             }
             //----------------------------------------------------------------------------
-            const OptimizationCriterion criterion(targerMetric, maxPerformanceLoss);
+            const OptimizationCriterion criterion(targerMetric, maxPerformanceLoss, cfg_.k_);
             PowAndPerfResult referenceRun;
             std::vector<unsigned long> keptCapsMicro;
             auto depoLog = [&](const std::string& msg) {
@@ -569,13 +569,11 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                             if (hi > lo + 1000000UL)
                             {
                                 auto scoreOf = [&](PowAndPerfResult& sample) {
-                                    if (targerMetric == TargetMetric::MIN_M_PLUS)
-                                        sample.checkPlusMetric(referenceRun, cfg_.k_);
                                     if (targerMetric == TargetMetric::MIN_E ||
                                         targerMetric == TargetMetric::MIN_E_WITH_PERF_LIMIT)
                                         return sample.getEnergyPerInstr();
                                     if (targerMetric == TargetMetric::MIN_E_X_T) return sample.getEnergyTimeProd();
-                                    return sample.myPlusMetric_;
+                                    return sample.computePlusMetric(referenceRun, cfg_.k_);
                                 };
                                 auto splitSample = checkPowerAndPerformance(cfg_.usTestPhasePeriod_);
                                 logger_.logPowerLogLine(devStateGlobal_, splitSample, referenceRun);

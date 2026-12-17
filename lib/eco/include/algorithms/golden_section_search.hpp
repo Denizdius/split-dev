@@ -47,8 +47,9 @@ class GoldenSectionSearchAlgorithm : public SearchAlgorithm
         bool measureR = true;
 
         PowAndPerfResult tmp = reference;
+        PowAndPerfResult bestResult = reference;
         auto measure = [&](int limitMicro) {
-            return measureCandidate(
+            auto result = measureCandidate(
                 static_cast<unsigned long>(limitMicro),
                 device,
                 deviceState,
@@ -59,6 +60,11 @@ class GoldenSectionSearchAlgorithm : public SearchAlgorithm
                 powerSamplingPeriodInMilliSeconds,
                 tuningTimeWindowInMilliSeconds,
                 logger);
+            if (criterion.isBetter(bestResult, result, reference))
+            {
+                bestResult = result;
+            }
+            return result;
         };
 
         while ((b - a) > EPSILON)
@@ -95,7 +101,7 @@ class GoldenSectionSearchAlgorithm : public SearchAlgorithm
           waitpid(childProcID, &procStatus, WNOHANG);
           if (!procStatus) break;
         }
-        return (a + b) / 2;
+        return static_cast<unsigned>(bestResult.appliedPowerCapInWatts_ * 1e6);
     }
     static constexpr float PHI {(sqrt(5) - 1) / 2}; // this is equal 0.618 and it is reverse of 1.618
   private:

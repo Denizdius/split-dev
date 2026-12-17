@@ -22,8 +22,8 @@
 
 static inline
 std::string logCurrentResultLine(
-    PowAndPerfResult& curr,
-    PowAndPerfResult& first,
+    const PowAndPerfResult& curr,
+    const PowAndPerfResult& first,
     double k,
     bool noNewLine = false)
 {
@@ -45,7 +45,7 @@ std::string logCurrentResultLine(
               // of division is swaped as it is basically inversion of the relative
               // dynamic metric
               << first.getEnergyTimeProd() / curr.getEnergyTimeProd() << "\t"
-              << curr.checkPlusMetric(first, k);
+              << curr.computePlusMetric(first, k);
     if (noNewLine) {
         sstream << std::flush;
     } else {
@@ -57,7 +57,7 @@ std::string logCurrentResultLine(
 static inline
 std::string logCurrentPowerLogtLine(
     double timeInMs,
-    PowAndPerfResult& curr,
+    const PowAndPerfResult& curr,
     const std::optional<PowAndPerfResult> reference = std::nullopt,
     double k = 2.0,
     int testId = 0,
@@ -88,7 +88,7 @@ std::string logCurrentPowerLogtLine(
                 << "\t" << curr.getInstrPerSecond() / reference.value().getInstrPerSecond()
                 << "\t" << (std::isinf(currRelativeENG) || std::isnan(currRelativeENG) ? 1.0 : currRelativeENG)
                 << "\t" << (std::isinf(currRelativeEDP) || std::isnan(currRelativeEDP) ? 1.0 : currRelativeEDP)
-                << "\t" << curr.checkPlusMetric(reference.value(), k);
+                << "\t" << curr.computePlusMetric(reference.value(), k);
     }
     else
     {
@@ -144,7 +144,7 @@ class Logger
         setCurrentTestId(0);
     }
 
-    void logPowerLogLine(DeviceStateAccumulator& deviceState, PowAndPerfResult current, const std::optional<PowAndPerfResult> reference = std::nullopt)
+    void logPowerLogLine(DeviceStateAccumulator& deviceState, const PowAndPerfResult& current, const std::optional<PowAndPerfResult>& reference = std::nullopt)
     {
         // If device has multiple subdevices, also include their powers in the main CSV tail
         std::vector<double> subPowers;
@@ -214,7 +214,7 @@ class Logger
             {
                 sub_power_names_[i] = generateSibling(powerFileName_, std::string("power_log_gpu") + std::to_string(i) + ".csv");
                 sub_power_files_[i].open(sub_power_names_[i], std::ios::out | std::ios::trunc);
-                sub_power_files_[i] << "#t[ms]\t\tP_cap[W]\t\tP_av[W]\t\tP_SMA[W]\t\tE[J]\t\tinstr[-]\t\tinst/En[1/J]\t\tEDP[Js]\n";
+                sub_power_files_[i] << "#t[ms]\t\tP_cap[W]\t\tP_gpu[W]\n";
             }
         }
     }
