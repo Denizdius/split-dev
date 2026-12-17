@@ -17,6 +17,7 @@
 #pragma once
 
 #include <sys/wait.h>
+#include "child_status.hpp"
 #include "logging/both_stream.hpp"
 #include "logging/log.hpp"
 #include "optimization_criterion.hpp"
@@ -60,7 +61,7 @@ class SearchAlgorithm
         resultAccumulator += tmp;
         tuningTimeWindowInMicroSeconds -= pauseInMicroSeconds;
 
-        waitpid(childProcID, &procStatus, WNOHANG);
+        updateChildStatus(childProcID, procStatus);
         if (!procStatus) break;
       }
 
@@ -97,7 +98,7 @@ class SearchAlgorithm
         logger.logPowerLogLine(deviceState, sample, reference);
         if (r == 0) accumulated = sample;
         else accumulated += sample;
-        waitpid(childProcID, &procStatus, WNOHANG);
+        updateChildStatus(childProcID, procStatus);
         if (!procStatus) break;
       }
       return accumulated;

@@ -21,6 +21,7 @@
 #include <cmath>
 #include <sstream>
 #include "eco.hpp"
+#include "child_status.hpp"
 #include "devices/abstract_device.hpp"
 #include <sys/wait.h>
 #include <csignal>
@@ -196,6 +197,11 @@ using MS = std::chrono::milliseconds;
 void Eco::singleAppRunAndPowerSample(char* const* argv) {
     devStateGlobal_.resetState();
 
+    // Un-mute on every way out, so the next search phase prints to the console again.
+    struct ConsoleMuteGuard {
+        Logger& logger; bool active;
+        ~ConsoleMuteGuard() { if (active) logger.setMuteConsole(false); }
+    } muteGuard {logger_, device_->getNumSubdevices() > 1};
     if (device_->getNumSubdevices() > 1)
     {
         logger_.setMuteConsole(true); // avoid duplicate lines from BothStream (console + file)
@@ -343,7 +349,7 @@ void Eco::reportResult(double waitTime, double testTime) {
 }
 
 void Eco::waitForTuningTrigger(int& status, int childPID) {
-    waitpid(childPID, &status, WNOHANG);
+    updateChildStatus(childPID, status);
     // Fallback baseline for immediate modes: if perf counter never increments (e.g., injection disabled),
     // allow tuning to start once filtered power rises noticeably over its initial baseline.
     double baselineFilteredPowerW = -1.0;
@@ -356,7 +362,7 @@ void Eco::waitForTuningTrigger(int& status, int childPID) {
     {
         auto papResult = checkPowerAndPerformance(cfg_.usTestPhasePeriod_);
         (void)papResult;
-        waitpid(childPID, &status, WNOHANG);
+        updateChildStatus(childPID, status);
         if (!status)
         {
             break;
@@ -437,6 +443,11 @@ void Eco::execPhase(
     }
     printLine();
     // Console: print per-subdevice current powers when applicable
+    // Un-mute on every way out, so the next search phase prints to the console again.
+    struct ConsoleMuteGuard {
+        Logger& logger; bool active;
+        ~ConsoleMuteGuard() { if (active) logger.setMuteConsole(false); }
+    } muteGuard {logger_, device_->getNumSubdevices() > 1};
     if (device_->getNumSubdevices() > 1)
     {
         logger_.setMuteConsole(true); // avoid duplicate lines from BothStream (console + file)
@@ -452,7 +463,7 @@ void Eco::execPhase(
         {
             printMultiGpuMonitoringRow(device_, devStateGlobal_.getTimeSinceObjectCreation());
         }
-        waitpid(childPID, &status, WNOHANG);
+        updateChildStatus(childPID, status);
         if (external_trigger_flag.load())
         {
             std::cout << "[INFO] External trigger received during execution phase. Re-tuning parameters...\n";
@@ -873,7 +884,6 @@ void Eco::plotPowerLog(std::optional<FinalPowerAndPerfResult> results, std::stri
         // Produce average_result.csv and summed_results.csv
         // Here we approximate averages over entire run using totals from devStateGlobal_
         double totalTime = devStateGlobal_.getTimeSinceReset<std::chrono::milliseconds>() / 1000.0;
-        double totalPowerAll = device_->getCurrentPowerInWatts(std::nullopt); // instantaneous, but we use energy totals below for accurate
         // Use overall energy as sum energy; average power is sum_energy / time; average per GPU is that divided by N
         // Since DeviceStateAccumulator currently integrates summed power for all subdevices (MultiCuda sums),
         // treat energySinceReset as total energy across GPUs.

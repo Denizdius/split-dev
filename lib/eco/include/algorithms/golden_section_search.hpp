@@ -98,7 +98,7 @@ class GoldenSectionSearchAlgorithm : public SearchAlgorithm
             measureL = false;
             rightCandidateInMicroWatts = a + int(PHI * (b - a));
           }
-          waitpid(childProcID, &procStatus, WNOHANG);
+          updateChildStatus(childProcID, procStatus);
           if (!procStatus) break;
         }
         return static_cast<unsigned>(bestResult.appliedPowerCapInWatts_ * 1e6);

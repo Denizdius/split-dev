@@ -90,7 +90,7 @@ class LinearSearchAlgorithm : public SearchAlgorithm
         {
           currentLimitInMicroWatts = minLimitInMictoWatts;
         }
-        waitpid(childProcID, &procStatus, WNOHANG);
+        updateChildStatus(childProcID, procStatus);
       }
       return (unsigned)(bestResultSoFar.appliedPowerCapInWatts_ * 1e6);
     }
