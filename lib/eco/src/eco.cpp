@@ -383,6 +383,7 @@ void Eco::waitForTuningTrigger(int& status, int childPID) {
         3, (2000 + std::max(cfg_.msPause_, 1) - 1) / std::max(cfg_.msPause_, 1));
     // With the external start trigger, poll in short windows so tuning starts
     // within about a second of the signal instead of up to one test phase later.
+    double triggerSeenAt = -1.0; // seconds since the wait started; -1 = no trigger yet
     const int waitWindowUs = cfg_.tuningStartOnTrigger_
         ? std::min(cfg_.usTestPhasePeriod_, 500 * 1000) : cfg_.usTestPhasePeriod_;
     while (status)
@@ -404,9 +405,14 @@ void Eco::waitForTuningTrigger(int& status, int childPID) {
         // when vLLM starts generating. Overrides the other start rules.
         if (cfg_.tuningStartOnTrigger_)
         {
-            if (external_trigger_flag.exchange(false))
+            if (triggerSeenAt < 0.0 && external_trigger_flag.exchange(false))
             {
-                std::cout << "[DEPO] Starting tuning after " << elapsedSec << " s on the external trigger.\n";
+                triggerSeenAt = elapsedSec;
+            }
+            if (triggerSeenAt >= 0.0 && elapsedSec - triggerSeenAt >= cfg_.tuningStartAfterTriggerSec_)
+            {
+                std::cout << "[DEPO] Starting tuning after " << elapsedSec << " s ("
+                          << (elapsedSec - triggerSeenAt) << " s after the external trigger).\n";
                 break;
             }
             if (cfg_.tuningStartTriggerMaxWaitSec_ > 0 && elapsedSec >= cfg_.tuningStartTriggerMaxWaitSec_)
@@ -629,8 +635,32 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                 oss << std::fixed << std::setprecision(1) << "[DEPO] t=" << tSec << "s " << msg << "\n";
                 std::cout << oss.str() << std::flush;
             };
-            auto narrowToKept = [&](double centerW) {
+            // Optional fixed search range from config (searchMinPowerW / searchMaxPowerW),
+            // clipped to the device's own range. Used as the base for every search.
+            std::optional<std::pair<unsigned, unsigned>> baseBounds;
+            if (cfg_.searchMinPowerW_ > 0 || cfg_.searchMaxPowerW_ > 0)
+            {
                 device_->setSearchBoundsInWatts(std::nullopt);
+                const auto hwRange = device_->getMinMaxLimitInWatts();
+                unsigned lo = cfg_.searchMinPowerW_ > 0 ? static_cast<unsigned>(cfg_.searchMinPowerW_) : hwRange.first;
+                unsigned hi = cfg_.searchMaxPowerW_ > 0 ? static_cast<unsigned>(cfg_.searchMaxPowerW_) : hwRange.second;
+                lo = std::max(lo, hwRange.first);
+                hi = std::min(hi, hwRange.second);
+                if (hi > lo)
+                {
+                    baseBounds = std::make_pair(lo, hi);
+                    std::cout << "[DEPO] Search range " << lo << "-" << hi << " W.\n";
+                }
+                else
+                {
+                    std::cerr << "[DEPO] Warning: searchMinPowerW/searchMaxPowerW leave no valid range on this device ("
+                              << hwRange.first << "-" << hwRange.second << " W); using the full range.\n";
+                }
+            }
+            auto resetBounds = [&]() { device_->setSearchBoundsInWatts(baseBounds); };
+            resetBounds();
+            auto narrowToKept = [&](double centerW) {
+                resetBounds();
                 const auto hw = device_->getMinMaxLimitInWatts();
                 const int band = cfg_.keepCapBandW_ < 1 ? 1 : cfg_.keepCapBandW_;
                 int lo = static_cast<int>(std::lround(centerW)) - band;
@@ -658,6 +688,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                         device_->setSearchBoundsInWatts(std::nullopt);
                         const auto hw = device_->getMinMaxLimitInWatts();
                         const unsigned long maxU = static_cast<unsigned long>(hw.second) * 1000000UL;
+                        resetBounds();
                         const bool resume = keepCap_ && !keptCapsMicro.empty();
                         std::vector<unsigned long> caps = resume
                             ? keptCapsMicro
@@ -685,7 +716,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                                 cfg_.msTestPhasePeriod_,
                                 logger_);
                             m->endPerGpuSearchSession();
-                            device_->setSearchBoundsInWatts(std::nullopt);
+                            resetBounds();
                             caps[gi] = bestMicro;
                             m->setPowerLimitsPerGpuMicroWatts(caps);
                             std::ostringstream chosen;
@@ -757,7 +788,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                             cfg_.msPause_,
                             cfg_.msTestPhasePeriod_,
                             logger_));
-                        device_->setSearchBoundsInWatts(std::nullopt);
+                        resetBounds();
                         std::ostringstream chosen;
                         chosen << std::fixed << std::setprecision(1)
                                << "search chose " << (bestResultCapInMicroWatts / 1e6) << " W for every GPU";
