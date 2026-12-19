@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <fstream>
 #include <climits>
+#include <cstdio>
 #include <cstdlib>
 #include <sys/stat.h>
 
@@ -100,6 +101,22 @@ void MultiCudaDevice::initDeviceHandles()
       throw std::runtime_error("Failed to get NVML handle for device " + std::to_string(i) + ": " + nvmlErrorString(r));
     }
     deviceHandles_[i] = h;
+  }
+
+  // PCI bus ID per selected GPU, same key format as the injection library's kernels_gpu_<key>.<pid> files.
+  busKeys_.clear();
+  for (int id : deviceIDs_)
+  {
+    std::string key;
+    nvmlPciInfo_t pci;
+    if (id >= 0 && static_cast<size_t>(id) < deviceHandles_.size()
+        && nvmlDeviceGetPciInfo(deviceHandles_[id], &pci) == NVML_SUCCESS)
+    {
+      char buf[32];
+      std::snprintf(buf, sizeof(buf), "%04x-%02x-%02x", pci.domain, pci.bus, pci.device);
+      key = buf;
+    }
+    busKeys_.push_back(key);
   }
 }
 
@@ -295,6 +312,13 @@ double MultiCudaDevice::getPowerLimitInWattsForSubdevice(size_t index) const
 
 unsigned long long int MultiCudaDevice::getPerfCounter() const
 {
+  // During a per-GPU search session only the focused GPU's launches count. Switching between this and the
+  // total changes the counter value; DeviceStateAccumulator treats a counter drop as a new baseline (delta 0
+  // for that sample), so changing the source between sessions is safe.
+  if (inPerGpuSearchSession_ && searchFocusIndex_ < busKeys_.size() && !busKeys_[searchFocusIndex_].empty())
+  {
+    return sumDepoPerGpuKernelCountFiles(busKeys_[searchFocusIndex_]);
+  }
   return sumDepoKernelCountFiles();
 }
 

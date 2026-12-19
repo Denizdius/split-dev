@@ -15,6 +15,7 @@
 */
 
 #include "eco.hpp"
+#include "child_status.hpp"
 #ifdef WITH_CUDA
 #include "devices/cuda_device.hpp"
 #include "devices/multi_cuda_device.hpp"
@@ -121,51 +122,42 @@ std::optional<std::vector<int>> checkIfDeviceTypeIsGPU(po::variables_map& map)
     return gpuIDs;
 }
 
-void cleanArgv(int& argc, char* argv[])
+// DEPO's own options come first; the first argument that is not one of them
+// starts the application command. Options are parsed only up to that point, so
+// the app keeps its own dash options (bash -c, python -m, vllm serve --model).
+int findAppStart(int argc, char* argv[])
 {
-    for (int idx = 1; idx < argc;)
+    int idx = 1;
+    while (idx < argc)
     {
-        const auto flag = std::string(argv[idx]);
-        if (flag == "--ls"  ||
-            flag == "--gss" ||
-            flag == "--en"  ||
-            flag == "--edp" ||
-            flag == "--eds" ||
-            flag == "--en-perf-limit" ||
-            flag == "--en-perf-3" ||
-            flag == "--no-tuning" ||
-            flag == "--async" ||
-            flag == "--persistent-kernel" ||
-            flag == "--log" ||
-            flag == "--keep-cap" ||
-            flag == "--pair-check" ||
-            flag.rfind("--max-perf-loss=", 0) == 0 ||
-            std::string(flag).substr(0,6) == "--gpu="
-            )
+        const std::string arg(argv[idx]);
+        if (arg.rfind("--", 0) != 0)
         {
-            for (int i = idx; i < argc - 1; i++)
-            {
-                argv[i] = argv[i+1];
-            }
-            argv[argc-1] = nullptr;
-            argc--;
+            break;
         }
-        else if (flag == "--gpu" || flag == "--max-perf-loss")
+        if (arg == "--")
         {
-            // erase two args: the flag and the value
-            for (int i = idx; i < argc - 2; i++)
-            {
-                argv[i] = argv[i+2];
-            }
-            argv[argc-1] = nullptr;
-            argv[argc-2] = nullptr;
-            argc-=2;
+            return idx + 1 <= argc ? idx + 1 : argc;
         }
-        else
-        {
-            idx++;
-        }
+        // options that take a separate value
+        idx += (arg == "--gpu" || arg == "--max-perf-loss") ? 2 : 1;
     }
+    return idx < argc ? idx : argc;
+}
+
+// Leave argv[0] followed by the application command only.
+void dropDepoOptions(int& argc, char* argv[], int appStart)
+{
+    int out = 1;
+    for (int i = appStart; i < argc; ++i)
+    {
+        argv[out++] = argv[i];
+    }
+    for (int i = out; i < argc; ++i)
+    {
+        argv[i] = nullptr;
+    }
+    argc = out;
 }
 
 
@@ -224,7 +216,8 @@ int main (int argc, char *argv[])
         ("pair-check", "async only: before the execution phase, keep both GPUs at the lower cap when that scores better");
 #endif
     po::variables_map optionsMap;
-    po::store(po::parse_command_line(argc, argv, desc), optionsMap);
+    const int appStart = findAppStart(argc, argv);
+    po::store(po::parse_command_line(appStart, argv, desc), optionsMap);
     po::notify(optionsMap);
 
     // print help and exit
@@ -259,7 +252,12 @@ int main (int argc, char *argv[])
         std::cerr << "[DEPO] Warning: --async applies only with multiple GPUs (--gpu 0,1,...); ignoring --async.\n";
     }
 #endif
-    cleanArgv(argc, argv);
+    dropDepoOptions(argc, argv, appStart);
+    if (argc < 2 && !optionsMap.count("help"))
+    {
+        std::cerr << "[DEPO] No application command given.\n";
+        return 1;
+    }
 
 
     std::shared_ptr<Device> device;
@@ -283,7 +281,10 @@ int main (int argc, char *argv[])
             return 1;
         }
 
-        int e1 = setenv("INJECTION_KERNEL_COUNT", "1", 1);
+        // Default only; a user-provided value wins. The injection library flushes counter files
+        // at most every INJECTION_FLUSH_MS. INJECTION_KERNEL_COUNT is left unset on purpose:
+        // if set, it adds a flush every N launches, which raises the write rate at high launch rates.
+        int e1 = setenv("INJECTION_FLUSH_MS", "50", 0);
         std::string path = readPathInfo();
 
         if (path == "")
@@ -295,27 +296,8 @@ int main (int argc, char *argv[])
         path = path + "/libinjection_2.so";
 
         int e2 = setenv("CUDA_INJECTION64_PATH", path.c_str(), 1);
-        int e3 = -1;
-        int e4 = -1;
-        if (wantAsyncMultiGpu && gpuIDs->size() > 1)
-        {
-            std::string idList;
-            for (size_t i = 0; i < gpuIDs->size(); ++i)
-            {
-                if (i > 0) idList += ',';
-                idList += std::to_string(gpuIDs->at(i));
-            }
-            e3 = setenv("DEPO_ASYNC_MULTI_GPU", "1", 1);
-            e4 = setenv("DEPO_TARGET_GPU_IDS", idList.c_str(), 1);
-            std::cout << "DEPO async multi-GPU: per-GPU search (stock DEPO algorithm each GPU); target GPU IDs=" << idList << "\n";
-        }
-        std::cout << "ENV1 status: " << e1 << ", value: " << getenv("INJECTION_KERNEL_COUNT")
+        std::cout << "ENV1 status: " << e1 << ", INJECTION_FLUSH_MS=" << getenv("INJECTION_FLUSH_MS")
                   << "\nENV2 status: " << e2 << ", value: " << getenv("CUDA_INJECTION64_PATH") << "\n";
-        if (e3 == 0 && e4 == 0)
-        {
-            std::cout << "ENV3 status: " << e3 << ", DEPO_ASYNC_MULTI_GPU=" << getenv("DEPO_ASYNC_MULTI_GPU")
-                      << "\nENV4 status: " << e4 << ", DEPO_TARGET_GPU_IDS=" << getenv("DEPO_TARGET_GPU_IDS") << "\n";
-        }
     }
     else
     {
@@ -399,10 +381,11 @@ int main (int argc, char *argv[])
     {
         unsetenv("INJECTION_KERNEL_COUNT");
         unsetenv("CUDA_INJECTION64_PATH");
-        unsetenv("DEPO_ASYNC_MULTI_GPU");
-        unsetenv("DEPO_TARGET_GPU_IDS");
+        unsetenv("INJECTION_FLUSH_MS");
     }
 #endif
 
-	return 0;
+    // Pass on the application's exit code (128+signal if it was killed).
+    const int appExit = lastChildExitCode();
+    return appExit > 0 ? appExit : 0;
 }
