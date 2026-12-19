@@ -73,7 +73,7 @@ class GoldenSectionSearchAlgorithm : public SearchAlgorithm
 
         while ((b - a) > EPSILON)
         {
-          logCurrentRangeGSS(a, leftCandidateInMicroiWatts/1000, rightCandidateInMicroWatts/1000, b);
+          logCurrentRangeGSS(a, leftCandidateInMicroiWatts, rightCandidateInMicroWatts, b);
           auto fL = tmp;
           if (measureL)
           {
@@ -113,14 +113,15 @@ class GoldenSectionSearchAlgorithm : public SearchAlgorithm
     }
     static constexpr float PHI {(sqrt(5) - 1) / 2}; // this is equal 0.618 and it is reverse of 1.618
   private:
-    void logCurrentRangeGSS(long long a, long long leftCandidateInMilliWatts, long long rightCandidateInMilliWatts, long long b) const
+    // All four in limit units (W, or MHz in clock-cap mode).
+    void logCurrentRangeGSS(long long a, long long left, long long right, long long b) const
     {
         std::cout << "#--------------------------------\n"
                   << "# Current GSS range: |"
-                  << a << " "
-                  << leftCandidateInMilliWatts << " "
-                  << rightCandidateInMilliWatts << " "
-                  << b << "|\n"
+                  << a / 1e6 << " "
+                  << left / 1e6 << " "
+                  << right / 1e6 << " "
+                  << b / 1e6 << "|\n"
                   << "#--------------------------------\n";
     }
 };
