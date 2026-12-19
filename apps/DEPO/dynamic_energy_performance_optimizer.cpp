@@ -43,7 +43,13 @@ parseArgs(po::variables_map& map)
     }
     else
     {
-        if (map.count("gss"))
+        if (map.count("poly"))
+        {
+            map.erase("poly");
+            std::cout << "Using Polynomial Fit Search algorithm as selected.\n";
+            search = SearchType::POLYNOMIAL_SEARCH;
+        }
+        else if (map.count("gss"))
         {
             map.erase("gss");
             std::cout << "Using Golden Section Search algorithm as selected.\n";
@@ -197,6 +203,7 @@ int main (int argc, char *argv[])
         ("help", "produce help message")
         ("gss", "use Golden Section Search algorithm")
         ("ls", "use Linear search algorithm")
+        ("poly", "use Polynomial Fit Search algorithm (5 caps, quadratic fit, 1 validation)")
         ("en", "use Energy metric")
         ("edp", "use Energy Delay Product metric")
         ("eds", "use Energy SumDelay  metric")
@@ -235,13 +242,6 @@ int main (int argc, char *argv[])
         return 1;
     }
     const double maxPerformanceLoss = maxPerformanceLossPercent / 100.0;
-    if (metric == TargetMetric::MIN_E_WITH_PERF_LIMIT &&
-        search == SearchType::GOLDEN_SECTION_SEARCH)
-    {
-        std::cerr << "Constrained energy optimization currently uses Linear Search; "
-                  << "ignoring --gss.\n";
-        search = SearchType::LINEAR_SEARCH;
-    }
     std::optional<std::vector<int>> gpuIDs;
     bool wantAsyncMultiGpu = false;
 #ifdef WITH_CUDA
