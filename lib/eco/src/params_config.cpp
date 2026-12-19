@@ -137,6 +137,10 @@ void ParamsConfig::loadConfig()
     {
         clockSearchMaxMHz_ = config["clockSearchMaxMHz"].as<int>();
     }
+    if (config["clockSearchStopMHz"])
+    {
+        clockSearchStopMHz_ = config["clockSearchStopMHz"].as<int>();
+    }
     if (config["keepCapBandMHz"])
     {
         keepCapBandMHz_ = config["keepCapBandMHz"].as<int>();

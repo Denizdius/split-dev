@@ -656,6 +656,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                 const unsigned maxClk = device_->getMaxSmClockMHz().value_or(hw.second);
                 clockFloorMHz = static_cast<unsigned>(std::ceil(maxClk * cfg_.clockSearchMinPercent_ / 100.0));
                 clockFloorMHz = std::max(clockFloorMHz, hw.first);
+                device_->setSearchStopRange(cfg_.clockSearchStopMHz_);
                 if (cfg_.clockSearchMaxMHz_ > 0)
                 {
                     const unsigned hi = std::min(static_cast<unsigned>(cfg_.clockSearchMaxMHz_), hw.second);

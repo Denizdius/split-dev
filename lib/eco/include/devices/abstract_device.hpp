@@ -78,6 +78,10 @@ public:
     /// How many test phases to accumulate at each candidate. 1 keeps the original single measurement.
     void setSearchSampleRepeats(int repeats) { searchSampleRepeats_ = repeats < 1 ? 1 : repeats; }
     int searchSampleRepeats() const { return searchSampleRepeats_; }
+    /// GSS stops once its range is this narrow (limit units: W, or MHz in clock-cap mode).
+    /// 0 keeps the original rule: 1/25 of the starting range.
+    void setSearchStopRange(double units) { searchStopRange_ = units > 0.0 ? units : 0.0; }
+    double searchStopRange() const { return searchStopRange_; }
     std::pair<unsigned, unsigned> applySearchBounds(std::pair<unsigned, unsigned> hardware) const
     {
         if (!searchBoundsW_) return hardware;
@@ -105,4 +109,5 @@ public:
 private:
     std::optional<std::pair<unsigned, unsigned>> searchBoundsW_;
     int searchSampleRepeats_ {1};
+    double searchStopRange_ {0.0};
 };

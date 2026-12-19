@@ -127,6 +127,25 @@ int main()
         CHECK(best >= 2100000000ul && best <= 2550000000ul);
     }
 
+    // A 100 MHz stop range on a 990 MHz range ends after 5 rounds: 6 tests.
+    {
+        auto ipsOfClock = [](double mhz) { return mhz >= 2300.0 ? MAX_IPS : MAX_IPS * mhz / 2300.0; };
+        auto powerOfClock = [](double mhz) { const double r = mhz / 2880.0; return 40.0 + 240.0 * r * r; };
+        auto dev = std::make_shared<FakeDevice>(1890, 2880, ipsOfClock, powerOfClock);
+        dev->setSearchStopRange(100.0);
+        std::shared_ptr<Device> base = dev;
+        DeviceStateAccumulator acc(base);
+        Trigger trigger{ParamsConfig()};
+        Logger logger("gssclockstop");
+        OptimizationCriterion crit(TargetMetric::MIN_E_X_T);
+        int procStatus = 1;
+        const PowAndPerfResult clockRef(MAX_IPS, 1.0, 2880.0, powerOfClock(2880.0), powerOfClock(2880.0), 0.0, 0.0);
+        GoldenSectionSearchAlgorithm gss;
+        gss(base, acc, trigger, crit, clockRef, procStatus, child, samplingMs, windowMs, logger);
+        std::printf("gss(clock, 100 MHz stop): calls=%zu\n", dev->setCalls().size());
+        CHECK(dev->setCalls().size() == 6);
+    }
+
     kill(child, SIGKILL);
     waitpid(child, nullptr, 0);
     fs::current_path("/");
