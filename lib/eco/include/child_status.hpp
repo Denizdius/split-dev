@@ -16,9 +16,22 @@
 
 #pragma once
 
+#include <atomic>
 #include <cerrno>
 #include <sys/types.h>
 #include <sys/wait.h>
+
+// Exit code of the last reaped application process: WEXITSTATUS, or
+// 128+signal if it was killed. -1 until one has been reaped.
+inline std::atomic<int> g_lastChildExitCode {-1};
+
+inline void recordChildExit(int rawStatus)
+{
+    if (WIFEXITED(rawStatus)) g_lastChildExitCode.store(WEXITSTATUS(rawStatus));
+    else if (WIFSIGNALED(rawStatus)) g_lastChildExitCode.store(128 + WTERMSIG(rawStatus));
+}
+
+inline int lastChildExitCode() { return g_lastChildExitCode.load(); }
 
 // The tuning loops use `status != 0` to mean "the app is still running".
 // Plain waitpid() writes the exit status into that variable, so an app that
@@ -29,7 +42,12 @@ inline void updateChildStatus(pid_t childPid, int& status)
 {
     int raw = 0;
     const pid_t r = waitpid(childPid, &raw, WNOHANG);
-    if (r == childPid || (r < 0 && errno == ECHILD))
+    if (r == childPid)
+    {
+        recordChildExit(raw);
+        status = 0;
+    }
+    else if (r < 0 && errno == ECHILD)
     {
         status = 0;
     }

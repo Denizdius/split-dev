@@ -129,9 +129,30 @@ void Eco::installSignalHandling()
             const int sig = sigtimedwait(&set, nullptr, &timeout);
             if (sig < 0) continue; // timeout or EINTR
             const pid_t child = g_monitoredChild.load();
-            if (child > 0) kill(child, sig);
-            const char msg[] = "\n[DEPO] Termination signal received: restoring default power limits.\n";
+            const char msg[] = "\n[DEPO] Termination signal received: stopping the app and restoring default power limits.\n";
             if (write(STDERR_FILENO, msg, sizeof(msg) - 1) < 0) { /* ignore */ }
+            if (child > 0)
+            {
+                // The app runs in its own process group (see mainAppProcess), so this also
+                // reaches its workers, e.g. vLLM's EngineCore. Fall back to the pid alone
+                // if the group is not set up yet.
+                if (kill(-child, sig) != 0) kill(child, sig);
+                // Give it up to 10 s to exit cleanly, then kill the whole group.
+                for (int i = 0; i < 100; ++i)
+                {
+                    int raw = 0;
+                    if (waitpid(child, &raw, WNOHANG) == child) break;
+                    usleep(100 * 1000);
+                }
+                if (kill(-child, 0) == 0)
+                {
+                    kill(-child, SIGKILL);
+                }
+                else
+                {
+                    kill(child, SIGKILL); // no-op if already gone
+                }
+            }
             // The main thread may be applying a cap right now; restore twice to cover it.
             device_->restoreDefaultLimits();
             usleep(200 * 1000);
@@ -223,6 +244,7 @@ void Eco::singleAppRunAndPowerSample(char* const* argv) {
         close(fd);
         return;
     }
+    if (childProcId > 0) setpgid(childProcId, childProcId); // same as the child does; avoids a race
     g_monitoredChild.store(childProcId);
 
     if (childProcId == 0) {
@@ -251,6 +273,7 @@ void Eco::singleAppRunAndPowerSample(char* const* argv) {
             break;
         } else {
             // child finished
+            recordChildExit(status);
             if (WIFEXITED(status)) {
                 int exitCode = WEXITSTATUS(status);
                 if (exitCode != 0)
@@ -499,6 +522,10 @@ int Eco::mainAppProcess(char* const* argv, int& stdoutFileDescriptor)
     }
     close(stdoutFileDescriptor);
 
+    // Own process group, so a termination signal can be sent to the app and all
+    // the processes it spawns (vLLM workers) at once.
+    setpgid(0, 0);
+
     // the monitored app must not inherit the blocked termination signals
     sigset_t unblock;
     sigemptyset(&unblock);
@@ -544,6 +571,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
     double waitTime = 0.0, testTime = 0.0;
     int bestResultCapInMicroWatts = -1;
     pid_t childProcId = fork();
+    if (childProcId > 0) setpgid(childProcId, childProcId); // same as the child does; avoids a race
     g_monitoredChild.store(childProcId > 0 ? childProcId : 0);
     if (childProcId >= 0) //fork successful
     {

@@ -15,6 +15,7 @@
 */
 
 #include "eco.hpp"
+#include "child_status.hpp"
 #ifdef WITH_CUDA
 #include "devices/cuda_device.hpp"
 #include "devices/multi_cuda_device.hpp"
@@ -121,51 +122,42 @@ std::optional<std::vector<int>> checkIfDeviceTypeIsGPU(po::variables_map& map)
     return gpuIDs;
 }
 
-void cleanArgv(int& argc, char* argv[])
+// DEPO's own options come first; the first argument that is not one of them
+// starts the application command. Options are parsed only up to that point, so
+// the app keeps its own dash options (bash -c, python -m, vllm serve --model).
+int findAppStart(int argc, char* argv[])
 {
-    for (int idx = 1; idx < argc;)
+    int idx = 1;
+    while (idx < argc)
     {
-        const auto flag = std::string(argv[idx]);
-        if (flag == "--ls"  ||
-            flag == "--gss" ||
-            flag == "--en"  ||
-            flag == "--edp" ||
-            flag == "--eds" ||
-            flag == "--en-perf-limit" ||
-            flag == "--en-perf-3" ||
-            flag == "--no-tuning" ||
-            flag == "--async" ||
-            flag == "--persistent-kernel" ||
-            flag == "--log" ||
-            flag == "--keep-cap" ||
-            flag == "--pair-check" ||
-            flag.rfind("--max-perf-loss=", 0) == 0 ||
-            std::string(flag).substr(0,6) == "--gpu="
-            )
+        const std::string arg(argv[idx]);
+        if (arg.rfind("--", 0) != 0)
         {
-            for (int i = idx; i < argc - 1; i++)
-            {
-                argv[i] = argv[i+1];
-            }
-            argv[argc-1] = nullptr;
-            argc--;
+            break;
         }
-        else if (flag == "--gpu" || flag == "--max-perf-loss")
+        if (arg == "--")
         {
-            // erase two args: the flag and the value
-            for (int i = idx; i < argc - 2; i++)
-            {
-                argv[i] = argv[i+2];
-            }
-            argv[argc-1] = nullptr;
-            argv[argc-2] = nullptr;
-            argc-=2;
+            return idx + 1 <= argc ? idx + 1 : argc;
         }
-        else
-        {
-            idx++;
-        }
+        // options that take a separate value
+        idx += (arg == "--gpu" || arg == "--max-perf-loss") ? 2 : 1;
     }
+    return idx < argc ? idx : argc;
+}
+
+// Leave argv[0] followed by the application command only.
+void dropDepoOptions(int& argc, char* argv[], int appStart)
+{
+    int out = 1;
+    for (int i = appStart; i < argc; ++i)
+    {
+        argv[out++] = argv[i];
+    }
+    for (int i = out; i < argc; ++i)
+    {
+        argv[i] = nullptr;
+    }
+    argc = out;
 }
 
 
@@ -224,7 +216,8 @@ int main (int argc, char *argv[])
         ("pair-check", "async only: before the execution phase, keep both GPUs at the lower cap when that scores better");
 #endif
     po::variables_map optionsMap;
-    po::store(po::parse_command_line(argc, argv, desc), optionsMap);
+    const int appStart = findAppStart(argc, argv);
+    po::store(po::parse_command_line(appStart, argv, desc), optionsMap);
     po::notify(optionsMap);
 
     // print help and exit
@@ -259,7 +252,12 @@ int main (int argc, char *argv[])
         std::cerr << "[DEPO] Warning: --async applies only with multiple GPUs (--gpu 0,1,...); ignoring --async.\n";
     }
 #endif
-    cleanArgv(argc, argv);
+    dropDepoOptions(argc, argv, appStart);
+    if (argc < 2 && !optionsMap.count("help"))
+    {
+        std::cerr << "[DEPO] No application command given.\n";
+        return 1;
+    }
 
 
     std::shared_ptr<Device> device;
@@ -387,5 +385,7 @@ int main (int argc, char *argv[])
     }
 #endif
 
-	return 0;
+    // Pass on the application's exit code (128+signal if it was killed).
+    const int appExit = lastChildExitCode();
+    return appExit > 0 ? appExit : 0;
 }
