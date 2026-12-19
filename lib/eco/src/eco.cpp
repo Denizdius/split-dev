@@ -381,9 +381,13 @@ void Eco::waitForTuningTrigger(int& status, int childPID) {
     // About 2 seconds of back-to-back samples that each saw new kernels.
     const int persistentSamplesNeeded = std::max(
         3, (2000 + std::max(cfg_.msPause_, 1) - 1) / std::max(cfg_.msPause_, 1));
+    // With the external start trigger, poll in short windows so tuning starts
+    // within about a second of the signal instead of up to one test phase later.
+    const int waitWindowUs = cfg_.tuningStartOnTrigger_
+        ? std::min(cfg_.usTestPhasePeriod_, 500 * 1000) : cfg_.usTestPhasePeriod_;
     while (status)
     {
-        auto papResult = checkPowerAndPerformance(cfg_.usTestPhasePeriod_);
+        auto papResult = checkPowerAndPerformance(waitWindowUs);
         (void)papResult;
         updateChildStatus(childPID, status);
         if (!status)
@@ -394,6 +398,24 @@ void Eco::waitForTuningTrigger(int& status, int childPID) {
             std::chrono::steady_clock::now() - waitStartedAt).count();
         if (cfg_.tuningStartDelaySec_ > 0 && elapsedSec < cfg_.tuningStartDelaySec_)
         {
+            continue;
+        }
+        // Start on an external signal, e.g. the workload touching /tmp/trigger_file
+        // when vLLM starts generating. Overrides the other start rules.
+        if (cfg_.tuningStartOnTrigger_)
+        {
+            if (external_trigger_flag.exchange(false))
+            {
+                std::cout << "[DEPO] Starting tuning after " << elapsedSec << " s on the external trigger.\n";
+                break;
+            }
+            if (cfg_.tuningStartTriggerMaxWaitSec_ > 0 && elapsedSec >= cfg_.tuningStartTriggerMaxWaitSec_)
+            {
+                std::cerr << "[DEPO] Warning: no external trigger within "
+                          << cfg_.tuningStartTriggerMaxWaitSec_
+                          << " s (tuningStartTriggerMaxWaitSec); starting tuning anyway.\n";
+                break;
+            }
             continue;
         }
         const bool persistentMode = cfg_.persistentKernelTrigger_ && !cfg_.doWaitPhase_;

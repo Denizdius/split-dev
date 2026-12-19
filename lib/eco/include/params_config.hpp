@@ -39,6 +39,8 @@ public:
     int tuningStartDelaySec_ {0}; // seconds to wait before the first tuning window
     int testPhaseRepeats_ {1}; // test phases accumulated at each search candidate
     int keepCapBandW_ {40}; // watts either side of a kept cap for the next search
+    int tuningStartOnTrigger_ {0}; // 1 = first tuning starts when /tmp/trigger_file is touched (e.g. by the app when generation starts)
+    int tuningStartTriggerMaxWaitSec_ {600}; // with tuningStartOnTrigger: start anyway after this long; 0 = wait forever
     int persistentKernelMaxWaitSec_ {300}; // --persistent-kernel: give up waiting for kernels after this long; 0 = wait forever
     double tuningStartPowerRiseW_ {5.0}; // immediate-mode fallback: trigger-GPU power rise (W) that starts tuning
     bool persistentKernelTrigger_ {false};

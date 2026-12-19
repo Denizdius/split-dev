@@ -13,6 +13,8 @@ msTestPhasePeriod: 1200    # this is DEPO specific parameter and decides on Tuni
 repeatTuningPeriodInSec: 0 # this parameter is DEPO specific and turns on and off periodic Tuning Phase repetition, if non-zero the periodic Tuning phase will be repeated with the given period in seconds
 doWaitPhase: 1             # this parameter is DEPO specific and turns on and off SMA Power filter based Wait Phase before Tuning Phase
 tuningStartDelaySec: 60    # seconds before the first reference window and search (waits for model load)
+tuningStartOnTrigger: 0    # 1 = first tuning starts when /tmp/trigger_file is touched (e.g. by the workload when generation starts); overrides the other start rules
+tuningStartTriggerMaxWaitSec: 600 # with tuningStartOnTrigger: start anyway after this many seconds; 0 = wait forever
 persistentKernelMaxWaitSec: 300  # with --persistent-kernel: warn and start tuning anyway after this many seconds without sustained kernel activity; 0 = wait forever
 tuningStartPowerRiseW: 5   # immediate mode (doWaitPhase: 0) fallback: start tuning when the trigger GPU's power (GPU0 on multi-GPU) rises this many watts above its first sample
 testPhaseRepeats: 1        # test phases accumulated per search candidate; 1 keeps a single measurement

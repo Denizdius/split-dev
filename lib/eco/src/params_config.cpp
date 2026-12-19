@@ -53,6 +53,9 @@ void ParamsConfig::printConfigExplained()
             << repeatTuningPeriodInSec_ << " seconds.\n";
     std::cout << "\tFirst tuning window waits "
             << tuningStartDelaySec_ << " seconds before it can start.\n";
+    if (tuningStartOnTrigger_)
+        std::cout << "\tFirst tuning starts when /tmp/trigger_file is touched (at most "
+                  << tuningStartTriggerMaxWaitSec_ << " s wait, 0 = forever).\n";
     std::cout << "\t--persistent-kernel waits at most "
             << persistentKernelMaxWaitSec_ << " seconds for kernel activity (0 = forever).\n";
     std::cout << "\tImmediate-mode power-rise trigger: "
@@ -95,6 +98,14 @@ void ParamsConfig::loadConfig()
     if (config["keepCapBandW"])
     {
         keepCapBandW_ = config["keepCapBandW"].as<int>();
+    }
+    if (config["tuningStartOnTrigger"])
+    {
+        tuningStartOnTrigger_ = config["tuningStartOnTrigger"].as<int>();
+    }
+    if (config["tuningStartTriggerMaxWaitSec"])
+    {
+        tuningStartTriggerMaxWaitSec_ = config["tuningStartTriggerMaxWaitSec"].as<int>();
     }
     if (config["persistentKernelMaxWaitSec"])
     {
