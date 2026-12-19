@@ -72,9 +72,19 @@ class CudaDevice : public Device
     void restoreDefaultLimits() override;
     std::string getDeviceTypeString() const override { return "gpu"; };
 
+    bool enableClockCapMode() override;
+    bool isClockCapMode() const override { return clockCapMode_; }
+    std::optional<unsigned> getCurrentSmClockMHz() const override;
+    std::optional<unsigned> getMaxSmClockMHz() const override;
+
 
   private:
     void initDeviceHandles();
+    void removeClockCap();
+    bool clockCapMode_ {false};
+    unsigned minSmClockMHz_ {0};
+    unsigned maxSmClockMHz_ {0};
+    unsigned clockCapMHz_ {0}; // 0 = no clock cap set
     nvmlReturn_t nvResult_;
     unsigned int deviceCount_ {0};
     int deviceID_;

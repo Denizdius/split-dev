@@ -26,7 +26,7 @@
 class SearchAlgorithm
 {
   public:
-    virtual unsigned operator() (
+    virtual unsigned long operator() (
       std::shared_ptr<Device>,
       DeviceStateAccumulator&,
       Trigger&,

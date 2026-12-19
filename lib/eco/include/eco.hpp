@@ -58,7 +58,7 @@ void validateExecStatus(int status) {
     }
 }
 
-using Algorithm = std::function<unsigned(
+using Algorithm = std::function<unsigned long(
   std::shared_ptr<Device>,
   DeviceStateAccumulator&,
   Trigger&,
@@ -98,6 +98,10 @@ class Eco
     void enableDecisionLog() { logDecisions_ = true; }
     void enableKeepCap() { keepCap_ = true; }
     void enablePairCheck() { pairCheck_ = true; }
+    // Clock-cap mode: search SM clock caps (MHz) instead of power caps. False if the device can't.
+    bool enableClockCap() { return device_->enableClockCapMode(); }
+    bool clockCapRequestedInConfig() const { return cfg_.clockCap_ != 0; }
+    bool isClockCapMode() const { return device_->isClockCapMode(); }
     // Call first thing in main(), before any thread is created: blocks SIGINT/SIGTERM
     // in the calling thread (inherited by later threads) so only the watcher sees them.
     static void blockTerminationSignals();
@@ -112,6 +116,8 @@ class Eco
     bool logDecisions_ {false};
     bool keepCap_ {false};
     bool pairCheck_ {false};
+    bool collectClockSamples_ {false}; // checkPowerAndPerformance records the SM clock while set
+    std::vector<unsigned> clockSamples_;
     std::thread signalThread_;
     std::atomic<bool> signalThreadStop_ {false};
     std::vector<double> lastPerGpuCapsW_;
@@ -132,7 +138,7 @@ class Eco
     PowAndPerfResult checkPowerAndPerformance(int);
     void reportResult(double = 0.0, double = 0.0);
     void waitForTuningTrigger(int&, int);
-    void execPhase(int, int&, int, PowAndPerfResult&,
+    void execPhase(long long, int&, int, PowAndPerfResult&,
         const std::optional<std::vector<unsigned long>>& perGpuCapsMicroW = std::nullopt);
     int mainAppProcess(char* const*, int&);
     int& adjustHighPowLimit(PowAndPerfResult, int&);

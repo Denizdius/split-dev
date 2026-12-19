@@ -103,6 +103,30 @@ int main()
         CHECK(wasSet);
     }
 
+    // Clock-cap mode: the same GSS on an SM clock range in MHz. Above ~2147 MHz the
+    // micro-unit values no longer fit in an int, so this also guards against overflow.
+    {
+        auto ipsOfClock = [](double mhz) { return mhz >= 2300.0 ? MAX_IPS : MAX_IPS * mhz / 2300.0; };
+        auto powerOfClock = [](double mhz) { const double r = mhz / 2880.0; return 40.0 + 240.0 * r * r; };
+        auto dev = std::make_shared<FakeDevice>(1890, 2880, ipsOfClock, powerOfClock);
+        std::shared_ptr<Device> base = dev;
+        DeviceStateAccumulator acc(base);
+        Trigger trigger{ParamsConfig()};
+        Logger logger("gssclock");
+        OptimizationCriterion crit(TargetMetric::MIN_E_X_T);
+        int procStatus = 1;
+        const PowAndPerfResult clockRef(MAX_IPS, 1.0, 2880.0, powerOfClock(2880.0), powerOfClock(2880.0), 0.0, 0.0);
+        GoldenSectionSearchAlgorithm gss;
+        const unsigned long best = gss(base, acc, trigger, crit, clockRef, procStatus, child,
+                                       samplingMs, windowMs, logger);
+        std::printf("gss(clock): best=%lu (MHz x 1e6), calls=%zu\n", best, dev->setCalls().size());
+        CHECK(dev->setCalls().size() == 8);
+        for (auto c : dev->setCalls()) CHECK(c >= 1890000000ul && c <= 2880000000ul);
+        CHECK(best >= 1890000000ul && best <= 2880000000ul);
+        // EDP is lowest at the knee (2300 MHz); allow for timing noise in the fake counter.
+        CHECK(best >= 2100000000ul && best <= 2550000000ul);
+    }
+
     kill(child, SIGKILL);
     waitpid(child, nullptr, 0);
     fs::current_path("/");

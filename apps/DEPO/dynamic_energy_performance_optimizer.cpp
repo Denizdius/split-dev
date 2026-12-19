@@ -208,6 +208,7 @@ int main (int argc, char *argv[])
         ("persistent-kernel", "start tuning only after kernel activity stays present for about 2 seconds")
         ("log", "print one line per GPU search and at the start of each execution phase")
         ("keep-cap", "keep power caps after the execution phase and search the next period around them")
+        ("clock-cap", "search SM clock caps (MHz) instead of power caps, from the sustained clock down to clockSearchMinPercent of the max clock (one NVIDIA GPU)")
     ;
 #ifdef WITH_CUDA
     desc.add_options()
@@ -309,6 +310,20 @@ int main (int argc, char *argv[])
 
     std::unique_ptr<Eco> eco = std::make_unique<Eco>(device);
     eco->installSignalHandling();
+    if (optionsMap.count("clock-cap") || eco->clockCapRequestedInConfig())
+    {
+        if (device->getNumSubdevices() > 1)
+        {
+            std::cerr << "[DEPO] --clock-cap supports one GPU only for now.\n";
+            return 1;
+        }
+        if (!eco->enableClockCap())
+        {
+            std::cerr << "[DEPO] --clock-cap needs an NVIDIA GPU (--gpu N) whose SM clock can be capped (root).\n";
+            return 1;
+        }
+        std::cout << "[DEPO] --clock-cap: searching SM clock caps. In power_log.csv the P_cap[W] column holds the clock cap in MHz.\n";
+    }
     if (optionsMap.count("persistent-kernel"))
     {
         eco->enablePersistentKernelTrigger();
@@ -362,8 +377,9 @@ int main (int argc, char *argv[])
     if (!perGpuCaps.empty())
     {
         ssout << "#";
+        const char* capUnit = eco->isClockCapMode() ? "[MHz]" : "[W]";
         for (size_t i = 0; i < perGpuCaps.size(); ++i)
-            ssout << " cap_gpu" << i << "[W]";
+            ssout << " cap_gpu" << i << capUnit;
         ssout << "\n";
         for (size_t i = 0; i < perGpuCaps.size(); ++i)
         {

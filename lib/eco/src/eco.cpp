@@ -301,12 +301,18 @@ void Eco::singleAppRunAndPowerSample(char* const* argv) {
 PowAndPerfResult Eco::checkPowerAndPerformance(int usPeriod)
 {
     auto pause = cfg_.msPause_ * 1000;
+    auto sampleClock = [this] {
+        if (!collectClockSamples_) return;
+        if (const auto mhz = device_->getCurrentSmClockMHz()) clockSamples_.push_back(*mhz);
+    };
     usleep(pause);
     devStateGlobal_.sample();
+    sampleClock();
     auto resultAccumulator = devStateGlobal_.getCurrentPowerAndPerf(trigger_);
     while (usPeriod > pause){
         usleep(pause);
         devStateGlobal_.sample();
+        sampleClock();
         auto tmp = devStateGlobal_.getCurrentPowerAndPerf(trigger_);
         logger_.logPowerLogLine(devStateGlobal_, tmp);
         resultAccumulator += tmp;
@@ -475,7 +481,7 @@ void Eco::waitForTuningTrigger(int& status, int childPID) {
 }
 
 void Eco::execPhase(
-    int powerCap_uW,
+    long long powerCap_uW,
     int& status,
     int childPID,
     PowAndPerfResult& refResult,
@@ -597,7 +603,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
     devStateGlobal_.resetState();
 
     double waitTime = 0.0, testTime = 0.0;
-    int bestResultCapInMicroWatts = -1;
+    long long bestResultCapInMicroWatts = -1;
     pid_t childProcId = fork();
     if (childProcId > 0) setpgid(childProcId, childProcId); // same as the child does; avoids a race
     g_monitoredChild.store(childProcId > 0 ? childProcId : 0);
@@ -638,7 +644,34 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
             // Optional fixed search range from config (searchMinPowerW / searchMaxPowerW),
             // clipped to the device's own range. Used as the base for every search.
             std::optional<std::pair<unsigned, unsigned>> baseBounds;
-            if (cfg_.searchMinPowerW_ > 0 || cfg_.searchMaxPowerW_ > 0)
+            const bool clockMode = device_->isClockCapMode();
+            const char* unit = clockMode ? " MHz" : " W";
+            // Clock-cap mode: the floor is a share of the max SM clock; the top is the
+            // sustained clock, measured in each uncapped reference window unless fixed in config.
+            unsigned clockFloorMHz = 0;
+            if (clockMode)
+            {
+                device_->setSearchBoundsInWatts(std::nullopt);
+                const auto hw = device_->getMinMaxLimitInWatts();
+                const unsigned maxClk = device_->getMaxSmClockMHz().value_or(hw.second);
+                clockFloorMHz = static_cast<unsigned>(std::ceil(maxClk * cfg_.clockSearchMinPercent_ / 100.0));
+                clockFloorMHz = std::max(clockFloorMHz, hw.first);
+                if (cfg_.clockSearchMaxMHz_ > 0)
+                {
+                    const unsigned hi = std::min(static_cast<unsigned>(cfg_.clockSearchMaxMHz_), hw.second);
+                    if (hi > clockFloorMHz) baseBounds = std::make_pair(clockFloorMHz, hi);
+                }
+                else
+                {
+                    baseBounds = std::make_pair(clockFloorMHz, hw.second); // until the first reference window
+                }
+                std::cout << "[DEPO] Clock-cap mode: max SM clock " << maxClk << " MHz, floor "
+                          << clockFloorMHz << " MHz (" << cfg_.clockSearchMinPercent_ << "%), top "
+                          << (cfg_.clockSearchMaxMHz_ > 0 ? std::to_string(cfg_.clockSearchMaxMHz_) + " MHz"
+                                                         : std::string("= sustained clock, measured in the reference window"))
+                          << ".\n";
+            }
+            else if (cfg_.searchMinPowerW_ > 0 || cfg_.searchMaxPowerW_ > 0)
             {
                 device_->setSearchBoundsInWatts(std::nullopt);
                 const auto hwRange = device_->getMinMaxLimitInWatts();
@@ -662,7 +695,8 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
             auto narrowToKept = [&](double centerW) {
                 resetBounds();
                 const auto hw = device_->getMinMaxLimitInWatts();
-                const int band = cfg_.keepCapBandW_ < 1 ? 1 : cfg_.keepCapBandW_;
+                const int bandCfg = clockMode ? cfg_.keepCapBandMHz_ : cfg_.keepCapBandW_;
+                const int band = bandCfg < 1 ? 1 : bandCfg;
                 int lo = static_cast<int>(std::lround(centerW)) - band;
                 int hi = static_cast<int>(std::lround(centerW)) + band;
                 if (lo < static_cast<int>(hw.first)) lo = static_cast<int>(hw.first);
@@ -673,15 +707,53 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                 std::ostringstream oss;
                 oss << std::fixed << std::setprecision(0)
                     << "keep-cap search band " << lo << "-" << hi
-                    << " W around " << std::setprecision(1) << centerW << " W";
+                    << unit << " around " << std::setprecision(1) << centerW << unit;
                 depoLog(oss.str());
             };
             while (status)
             {
                 std::optional<std::vector<unsigned long>> perGpuCapsForExec;
                 testTime += measureDuration([&, this] {
+                    // The reference window runs uncapped unless --keep-cap holds a cap from before.
+                    const bool measureSustained = clockMode && cfg_.clockSearchMaxMHz_ <= 0
+                        && !(keepCap_ && !lastPerGpuCapsW_.empty());
+                    clockSamples_.clear();
+                    collectClockSamples_ = measureSustained;
                     referenceRun = checkPowerAndPerformance(cfg_.referenceRunMultiplier_ * cfg_.usTestPhasePeriod_);
+                    collectClockSamples_ = false;
                     logger_.logPowerLogLine(devStateGlobal_, referenceRun);
+                    if (measureSustained)
+                    {
+                        if (!clockSamples_.empty())
+                        {
+                            std::vector<unsigned> sorted = clockSamples_;
+                            std::nth_element(sorted.begin(), sorted.begin() + sorted.size() / 2, sorted.end());
+                            const unsigned sustained = sorted[sorted.size() / 2];
+                            device_->setSearchBoundsInWatts(std::nullopt);
+                            const unsigned hwMax = device_->getMinMaxLimitInWatts().second;
+                            const unsigned hi = std::min(sustained, hwMax);
+                            if (hi > clockFloorMHz)
+                            {
+                                baseBounds = std::make_pair(clockFloorMHz, hi);
+                            }
+                            else
+                            {
+                                std::cerr << "[DEPO] Warning: sustained clock " << sustained
+                                          << " MHz is not above the floor " << clockFloorMHz
+                                          << " MHz; searching up to the max clock instead.\n";
+                                baseBounds = std::make_pair(clockFloorMHz, hwMax);
+                            }
+                            std::cout << "[DEPO] Sustained SM clock " << sustained << " MHz (median of "
+                                      << clockSamples_.size() << " samples); clock search range "
+                                      << baseBounds->first << "-" << baseBounds->second << " MHz.\n";
+                        }
+                        else
+                        {
+                            std::cerr << "[DEPO] Warning: no SM clock readings in the reference window; "
+                                      << "searching up to the max clock.\n";
+                        }
+                        resetBounds();
+                    }
                     if (device_->usesIndependentSubdevicePowerCaps())
                     {
                         Device* m = device_.get();
@@ -769,7 +841,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                         }
                         const unsigned long long sumCaps =
                             std::accumulate(caps.begin(), caps.end(), 0ULL);
-                        bestResultCapInMicroWatts = static_cast<int>(
+                        bestResultCapInMicroWatts = static_cast<long long>(
                             sumCaps / std::max<size_t>(1, caps.size()));
                         perGpuCapsForExec = caps;
                     }
@@ -777,7 +849,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                     {
                         if (keepCap_ && !lastPerGpuCapsW_.empty())
                             narrowToKept(lastPerGpuCapsW_.front());
-                        bestResultCapInMicroWatts = static_cast<int>(algorithm(
+                        bestResultCapInMicroWatts = static_cast<long long>(algorithm(
                             device_,
                             devStateGlobal_,
                             trigger_,
@@ -791,7 +863,8 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                         resetBounds();
                         std::ostringstream chosen;
                         chosen << std::fixed << std::setprecision(1)
-                               << "search chose " << (bestResultCapInMicroWatts / 1e6) << " W for every GPU";
+                               << "search chose " << (bestResultCapInMicroWatts / 1e6) << unit
+                               << (clockMode ? "" : " for every GPU");
                         depoLog(chosen.str());
                     }
                 });
@@ -815,7 +888,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                     lastPerGpuCapsW_.assign(device_->getNumSubdevices(), watts);
                     std::ostringstream capsMsg;
                     capsMsg << std::fixed << std::setprecision(1)
-                            << "execution phase cap " << watts << " W";
+                            << "execution phase cap " << watts << unit;
                     depoLog(capsMsg.str());
                     if (keepCap_)
                         keptCapsMicro.assign(device_->getNumSubdevices(),
@@ -935,10 +1008,13 @@ void Eco::plotPowerLog(std::optional<FinalPowerAndPerfResult> results, std::stri
     Series currEDP (f, 1, 8, "EDP");
     Series currPERF (f, 1, 9, "PERF");
 
+    // In clock-cap mode column 2 holds MHz, which does not share the power axis.
+    const bool clockMode = device_->isClockCapMode();
     if (!plotDynamicMetrics)
     {
         p.setSimpleSubtitle(ss.str(), 12);
-        p.plotPowerLog({powerCap, currPower,smaPower});
+        if (clockMode) p.plotPowerLog({currPower, smaPower});
+        else p.plotPowerLog({powerCap, currPower,smaPower});
     }
     else
     {
@@ -948,7 +1024,7 @@ void Eco::plotPowerLog(std::optional<FinalPowerAndPerfResult> results, std::stri
         Series dyn_perf (f, 1, 10, "Dyn. Perf");
         p.setSimpleSubtitle(ss.str(), 12, 0.92);
         p.plotPowerLogWithDynamicMetrics(
-            {powerCap, currPower,smaPower},
+            clockMode ? std::vector<Series>{currPower, smaPower} : std::vector<Series>{powerCap, currPower, smaPower},
             {dyn_en, dyn_edp, dyn_eds, dyn_perf});
     }
     // If per-subdevice CSVs exist, render PNGs per GPU using same styles minimal

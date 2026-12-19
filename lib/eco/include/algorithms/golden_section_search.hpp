@@ -22,7 +22,7 @@
 class GoldenSectionSearchAlgorithm : public SearchAlgorithm
 {
   public:
-    unsigned operator() (
+    unsigned long operator() (
       std::shared_ptr<Device> device,
       DeviceStateAccumulator& deviceState,
       Trigger& trigger,
@@ -35,20 +35,22 @@ class GoldenSectionSearchAlgorithm : public SearchAlgorithm
       Logger& logger) const
     {
         const auto [minLimitInWatts, maxLimitInWatts] = device->getMinMaxLimitInWatts();
-        int EPSILON = (maxLimitInWatts - minLimitInWatts) * 1e6 / 25;
+        // 64-bit: in clock-cap mode the unit is MHz, and 3000 MHz x 1e6 does not fit in an int.
+        using Micro = long long;
+        const Micro EPSILON = static_cast<Micro>((maxLimitInWatts - minLimitInWatts) * 1e6 / 25);
 
-        int a = minLimitInWatts * 1e6; // micro watts
-        int b = maxLimitInWatts * 1e6; // micro watts
+        Micro a = static_cast<Micro>(minLimitInWatts) * 1000000LL; // micro watts (micro MHz in clock-cap mode)
+        Micro b = static_cast<Micro>(maxLimitInWatts) * 1000000LL;
 
-        int leftCandidateInMicroiWatts = b - int(PHI * (b - a));
-        int rightCandidateInMicroWatts = a + int(PHI * (b - a));
+        Micro leftCandidateInMicroiWatts = b - static_cast<Micro>(PHI * (b - a));
+        Micro rightCandidateInMicroWatts = a + static_cast<Micro>(PHI * (b - a));
 
         bool measureL = true;
         bool measureR = true;
 
         PowAndPerfResult tmp = reference;
         PowAndPerfResult bestResult = reference;
-        auto measure = [&](int limitMicro) {
+        auto measure = [&](Micro limitMicro) {
             auto result = measureCandidate(
                 static_cast<unsigned long>(limitMicro),
                 device,
@@ -88,7 +90,7 @@ class GoldenSectionSearchAlgorithm : public SearchAlgorithm
             tmp = fL;
             measureR = false;
             measureL = true;
-            leftCandidateInMicroiWatts = b - int(PHI * (b - a));
+            leftCandidateInMicroiWatts = b - static_cast<Micro>(PHI * (b - a));
           } else {
             // choose subrange [leftCandidateInMilliWatts, b]
             a = leftCandidateInMicroiWatts;
@@ -96,20 +98,20 @@ class GoldenSectionSearchAlgorithm : public SearchAlgorithm
             tmp = fR;
             measureR = true;
             measureL = false;
-            rightCandidateInMicroWatts = a + int(PHI * (b - a));
+            rightCandidateInMicroWatts = a + static_cast<Micro>(PHI * (b - a));
           }
           updateChildStatus(childProcID, procStatus);
           if (!procStatus) break;
         }
         if (!(bestResult.appliedPowerCapInWatts_ > 0.0))
         {
-            return static_cast<unsigned>(b); // cap read failed; fall back to the bracket's upper end
+            return static_cast<unsigned long>(b); // cap read failed; fall back to the bracket's upper end
         }
-        return static_cast<unsigned>(bestResult.appliedPowerCapInWatts_ * 1e6);
+        return static_cast<unsigned long>(bestResult.appliedPowerCapInWatts_ * 1e6);
     }
     static constexpr float PHI {(sqrt(5) - 1) / 2}; // this is equal 0.618 and it is reverse of 1.618
   private:
-    void logCurrentRangeGSS(int a, int leftCandidateInMilliWatts, int rightCandidateInMilliWatts, int b) const
+    void logCurrentRangeGSS(long long a, long long leftCandidateInMilliWatts, long long rightCandidateInMilliWatts, long long b) const
     {
         std::cout << "#--------------------------------\n"
                   << "# Current GSS range: |"

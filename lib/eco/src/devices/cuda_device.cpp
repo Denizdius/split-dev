@@ -16,6 +16,8 @@
 
 #include "devices/cuda_device.hpp"
 #include <stdexcept>
+#include <algorithm>
+#include <vector>
 #include "devices/kernel_counter.hpp"
 
 static inline
@@ -122,6 +124,10 @@ CudaDevice::CudaDevice(int devID) :
 
 double CudaDevice::getPowerLimitInWatts() const
 {
+    if (clockCapMode_)
+    {
+        return static_cast<double>(clockCapMHz_ > 0 ? clockCapMHz_ : maxSmClockMHz_);
+    }
     unsigned currPowerLimitInMilliWatts = 0;
     nvmlReturn_t nvResult = nvmlDeviceGetEnforcedPowerLimit (deviceHandles_[deviceID_], &currPowerLimitInMilliWatts);
     if (NVML_SUCCESS != nvResult)
@@ -147,6 +153,10 @@ std::string CudaDevice::getName() const
 
 std::pair<unsigned, unsigned> CudaDevice::getMinMaxLimitInWatts() const
 {
+    if (clockCapMode_)
+    {
+        return applySearchBounds(std::make_pair(minSmClockMHz_, maxSmClockMHz_));
+    }
     unsigned min = 0, max = 0;
     nvmlReturn_t nvResult = nvmlDeviceGetPowerManagementLimitConstraints (deviceHandles_[deviceID_], &min, &max);
     if (NVML_SUCCESS != nvResult)
@@ -158,6 +168,19 @@ std::pair<unsigned, unsigned> CudaDevice::getMinMaxLimitInWatts() const
 
 void CudaDevice::setPowerLimitInMicroWatts(unsigned long limitInMicroW)
 {
+    if (clockCapMode_)
+    {
+        const unsigned mhz = static_cast<unsigned>((limitInMicroW + 500000UL) / 1000000UL);
+        // Lower bound 0: the GPU may still clock down when idle; only the top is capped.
+        nvmlReturn_t r = nvmlDeviceSetGpuLockedClocks(deviceHandles_[deviceID_], 0, mhz);
+        if (NVML_SUCCESS != r)
+        {
+            printf("Failed to SET SM clock cap %u [MHz]: %s\n", mhz, nvmlErrorString(r));
+            return;
+        }
+        clockCapMHz_ = mhz;
+        return;
+    }
     unsigned long limitInMilliWatts = limitInMicroW / 1e3;
     nvmlReturn_t nvResult = nvmlDeviceSetPowerManagementLimit (deviceHandles_[deviceID_], limitInMilliWatts);
     if (NVML_SUCCESS != nvResult)
@@ -207,6 +230,86 @@ unsigned long long int CudaDevice::getPerfCounter() const
 
 void CudaDevice::restoreDefaultLimits()
 {
+    if (clockCapMode_)
+    {
+        removeClockCap();
+        unsigned long mw = static_cast<unsigned long>(defaultPowerLimitInWatts_ * 1000.0);
+        nvmlDeviceSetPowerManagementLimit(deviceHandles_[deviceID_], mw);
+        return;
+    }
     setPowerLimitInMicroWatts(1e6 * defaultPowerLimitInWatts_);
 
+}
+
+void CudaDevice::removeClockCap()
+{
+    nvmlReturn_t r = nvmlDeviceResetGpuLockedClocks(deviceHandles_[deviceID_]);
+    if (NVML_SUCCESS != r)
+    {
+        // Some boards refuse the reset; a cap at the max clock is the same as none.
+        r = nvmlDeviceSetGpuLockedClocks(deviceHandles_[deviceID_], 0, maxSmClockMHz_);
+        if (NVML_SUCCESS != r)
+        {
+            printf("Failed to remove the SM clock cap: %s\n", nvmlErrorString(r));
+            return;
+        }
+    }
+    clockCapMHz_ = 0;
+}
+
+std::optional<unsigned> CudaDevice::getCurrentSmClockMHz() const
+{
+    unsigned mhz = 0;
+    if (NVML_SUCCESS != nvmlDeviceGetClockInfo(deviceHandles_[deviceID_], NVML_CLOCK_SM, &mhz) || mhz == 0)
+    {
+        return std::nullopt;
+    }
+    return mhz;
+}
+
+std::optional<unsigned> CudaDevice::getMaxSmClockMHz() const
+{
+    unsigned mhz = 0;
+    if (NVML_SUCCESS != nvmlDeviceGetMaxClockInfo(deviceHandles_[deviceID_], NVML_CLOCK_SM, &mhz) || mhz == 0)
+    {
+        return std::nullopt;
+    }
+    return mhz;
+}
+
+bool CudaDevice::enableClockCapMode()
+{
+    const auto maxClk = getMaxSmClockMHz();
+    if (!maxClk)
+    {
+        std::cerr << "[DEPO] Clock-cap mode: cannot read the max SM clock of GPU " << deviceID_ << ".\n";
+        return false;
+    }
+    maxSmClockMHz_ = *maxClk;
+    // Lowest supported graphics clock at the current memory clock; 0 if the board does not list them.
+    minSmClockMHz_ = 0;
+    unsigned memMHz = 0;
+    if (NVML_SUCCESS == nvmlDeviceGetClockInfo(deviceHandles_[deviceID_], NVML_CLOCK_MEM, &memMHz))
+    {
+        unsigned count = 512;
+        std::vector<unsigned> clocks(count);
+        if (NVML_SUCCESS == nvmlDeviceGetSupportedGraphicsClocks(deviceHandles_[deviceID_], memMHz, &count, clocks.data())
+            && count > 0)
+        {
+            minSmClockMHz_ = *std::min_element(clocks.begin(), clocks.begin() + count);
+        }
+    }
+    // Check that clocks can be capped here (needs root and a supported board).
+    nvmlReturn_t r = nvmlDeviceSetGpuLockedClocks(deviceHandles_[deviceID_], 0, maxSmClockMHz_);
+    if (NVML_SUCCESS != r)
+    {
+        std::cerr << "[DEPO] Clock-cap mode: cannot cap the SM clock of GPU " << deviceID_ << ": "
+                  << nvmlErrorString(r) << "\n";
+        return false;
+    }
+    clockCapMode_ = true;
+    removeClockCap();
+    std::cout << "[DEPO] Clock-cap mode on GPU " << deviceID_ << ": SM clock " << minSmClockMHz_
+              << "-" << maxSmClockMHz_ << " MHz.\n";
+    return true;
 }
