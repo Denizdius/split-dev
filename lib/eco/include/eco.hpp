@@ -137,6 +137,7 @@ class Eco
     void singleAppRunAndPowerSample(char* const*);
     FinalPowerAndPerfResult multipleAppRunAndPowerSample(char* const*, int, std::optional<std::reference_wrapper<std::stringstream>> = std::nullopt);
     PowAndPerfResult checkPowerAndPerformance(int);
+    PowAndPerfResult measureReferenceWindow(int usPeriod, pid_t childPid, int& procStatus);
     void reportResult(double = 0.0, double = 0.0);
     void waitForTuningTrigger(int&, int);
     void execPhase(long long, int&, int, PowAndPerfResult&,

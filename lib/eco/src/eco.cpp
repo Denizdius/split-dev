@@ -23,6 +23,7 @@
 #include "eco.hpp"
 #include "child_status.hpp"
 #include "devices/abstract_device.hpp"
+#include "devices/kernel_counter.hpp"
 #include <sys/wait.h>
 #include <csignal>
 #include <unistd.h>
@@ -322,6 +323,77 @@ PowAndPerfResult Eco::checkPowerAndPerformance(int usPeriod)
     }
 
     return resultAccumulator;
+}
+
+PowAndPerfResult Eco::measureReferenceWindow(int usPeriod, pid_t childPid, int& procStatus)
+{
+    if (depoPerfCounterSource() != DepoPerfCounterSource::TOKENS)
+    {
+        return checkPowerAndPerformance(usPeriod);
+    }
+
+    const int pause = cfg_.msPause_ * 1000;
+    const int maxSkippedUs = std::max(usPeriod * 4, 15 * 1000 * 1000);
+    int accumulatedUs = 0;
+    int skippedUs = 0;
+    bool hasActive = false;
+    bool hasFallback = false;
+    PowAndPerfResult activeAccumulator;
+    PowAndPerfResult fallbackAccumulator;
+
+    while (accumulatedUs < usPeriod && skippedUs < maxSkippedUs)
+    {
+        usleep(pause);
+        devStateGlobal_.sample();
+        auto tmp = devStateGlobal_.getCurrentPowerAndPerf(trigger_);
+        logger_.logPowerLogLine(devStateGlobal_, tmp);
+
+        if (!hasFallback)
+        {
+            fallbackAccumulator = tmp;
+            hasFallback = true;
+        }
+        else
+        {
+            fallbackAccumulator += tmp;
+        }
+
+        if (tmp.instructionsCount_ > 0.0)
+        {
+            if (collectClockSamples_)
+            {
+                if (const auto mhz = device_->getCurrentSmClockMHz()) clockSamples_.push_back(*mhz);
+            }
+            if (!hasActive)
+            {
+                activeAccumulator = tmp;
+                hasActive = true;
+            }
+            else
+            {
+                activeAccumulator += tmp;
+            }
+            accumulatedUs += pause;
+        }
+        else
+        {
+            skippedUs += pause;
+        }
+
+        updateChildStatus(childPid, procStatus);
+        if (!procStatus) break;
+    }
+
+    if (skippedUs > 0)
+    {
+        std::ostringstream oss;
+        oss << std::fixed << std::setprecision(1)
+            << "[DEPO] Reference window skipped " << (skippedUs / 1e6)
+            << " s of 0-token (prefill) slices.\n";
+        std::cout << oss.str();
+    }
+
+    return hasActive ? activeAccumulator : fallbackAccumulator;
 }
 
 // TODO: try to exclude printing from ECO
@@ -732,7 +804,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                         && !(keepCap_ && !lastPerGpuCapsW_.empty());
                     clockSamples_.clear();
                     collectClockSamples_ = measureSustained;
-                    referenceRun = checkPowerAndPerformance(cfg_.referenceRunMultiplier_ * cfg_.usTestPhasePeriod_);
+                    referenceRun = measureReferenceWindow(cfg_.referenceRunMultiplier_ * cfg_.usTestPhasePeriod_, childProcId, status);
                     collectClockSamples_ = false;
                     logger_.logPowerLogLine(devStateGlobal_, referenceRun);
                     if (measureSustained)
@@ -787,7 +859,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                             // Measured inside the session so its applied cap is this GPU's cap, not the
                             // average across GPUs (the algorithms return it if nothing beats it).
                             const PowAndPerfResult gpuReference =
-                                checkPowerAndPerformance(cfg_.referenceRunMultiplier_ * cfg_.usTestPhasePeriod_);
+                                measureReferenceWindow(cfg_.referenceRunMultiplier_ * cfg_.usTestPhasePeriod_, childProcId, status);
                             logger_.logPowerLogLine(devStateGlobal_, gpuReference);
                             const unsigned bestMicro = algorithm(
                                 device_,
