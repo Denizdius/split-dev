@@ -19,7 +19,8 @@ searchMaxPowerW: 0         # highest cap any search may pick (W); 0 = hardware m
 clockCap: 0                # 1 = search SM clock caps (MHz) instead of power caps, same as DEPO --clock-cap (NVIDIA only)
 clockSearchMinPercent: 60  # clock-cap mode: lowest clock any search may pick, in % of the max SM clock
 clockSearchMaxMHz: 0       # clock-cap mode: highest clock any search may pick (MHz); 0 = sustained clock, the median SM clock in the uncapped reference window
-clockSearchStopMHz: 0     # clock-cap mode: GSS stops once its range is this many MHz wide (e.g. 100 gives 6 tests on a ~1000 MHz range); 0 = 1/25 of the range (8 tests)
+clockSearchStopPercent: 10 # clock-cap mode: GSS stops once its range shrinks to this % of the starting range (10 gives 6 tests on every GPU); 0 = fall back to clockSearchStopMHz or 1/25 (8 tests)
+clockSearchStopMHz: 0     # clock-cap mode: fixed MHz stop width used only when clockSearchStopPercent is 0; 0 = 1/25 of the range (8 tests)
 keepCapBandMHz: 150        # clock-cap mode with --keep-cap: later searches stay within this many MHz of the kept clock cap
 persistentKernelMaxWaitSec: 300  # with --persistent-kernel: warn and start tuning anyway after this many seconds without sustained kernel activity; 0 = wait forever
 tuningStartPowerRiseW: 5   # immediate mode (doWaitPhase: 0) fallback: start tuning when the trigger GPU's power (GPU0 on multi-GPU) rises this many watts above its first sample

@@ -37,9 +37,11 @@ class GoldenSectionSearchAlgorithm : public SearchAlgorithm
         const auto [minLimitInWatts, maxLimitInWatts] = device->getMinMaxLimitInWatts();
         // 64-bit: in clock-cap mode the unit is MHz, and 3000 MHz x 1e6 does not fit in an int.
         using Micro = long long;
-        const Micro EPSILON = device->searchStopRange() > 0.0
-            ? static_cast<Micro>(device->searchStopRange() * 1e6)
-            : static_cast<Micro>((maxLimitInWatts - minLimitInWatts) * 1e6 / 25);
+        const Micro EPSILON = device->searchStopPercent() > 0.0
+            ? static_cast<Micro>((maxLimitInWatts - minLimitInWatts) * (device->searchStopPercent() / 100.0) * 1e6)
+            : (device->searchStopRange() > 0.0
+                ? static_cast<Micro>(device->searchStopRange() * 1e6)
+                : static_cast<Micro>((maxLimitInWatts - minLimitInWatts) * 1e6 / 25));
 
         Micro a = static_cast<Micro>(minLimitInWatts) * 1000000LL; // micro watts (micro MHz in clock-cap mode)
         Micro b = static_cast<Micro>(maxLimitInWatts) * 1000000LL;

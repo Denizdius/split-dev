@@ -141,6 +141,10 @@ void ParamsConfig::loadConfig()
     {
         clockSearchStopMHz_ = config["clockSearchStopMHz"].as<int>();
     }
+    if (config["clockSearchStopPercent"])
+    {
+        clockSearchStopPercent_ = config["clockSearchStopPercent"].as<double>();
+    }
     if (config["keepCapBandMHz"])
     {
         keepCapBandMHz_ = config["keepCapBandMHz"].as<int>();

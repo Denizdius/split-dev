@@ -82,6 +82,9 @@ public:
     /// 0 keeps the original rule: 1/25 of the starting range.
     void setSearchStopRange(double units) { searchStopRange_ = units > 0.0 ? units : 0.0; }
     double searchStopRange() const { return searchStopRange_; }
+    /// GSS stops once its range shrinks to this % of the starting range (0 = use searchStopRange or 1/25).
+    void setSearchStopPercent(double pct) { searchStopPercent_ = (pct > 0.0 && pct < 100.0) ? pct : 0.0; }
+    double searchStopPercent() const { return searchStopPercent_; }
     std::pair<unsigned, unsigned> applySearchBounds(std::pair<unsigned, unsigned> hardware) const
     {
         if (!searchBoundsW_) return hardware;
@@ -110,4 +113,5 @@ private:
     std::optional<std::pair<unsigned, unsigned>> searchBoundsW_;
     int searchSampleRepeats_ {1};
     double searchStopRange_ {0.0};
+    double searchStopPercent_ {0.0};
 };

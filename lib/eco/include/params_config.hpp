@@ -48,6 +48,7 @@ public:
     int clockSearchMinPercent_ {60}; // clock-cap mode: lowest clock any search may pick, % of the max SM clock
     int clockSearchMaxMHz_ {0}; // clock-cap mode: highest clock any search may pick; 0 = the sustained clock measured in the reference window
     int clockSearchStopMHz_ {0}; // clock-cap mode: GSS stops once its range is this many MHz wide; 0 = 1/25 of the range
+    double clockSearchStopPercent_ {10.0}; // clock-cap mode: % of the search range where GSS stops (10 = 6 tests on every GPU); 0 = use clockSearchStopMHz or 1/25
     int keepCapBandMHz_ {150}; // clock-cap mode with --keep-cap: MHz either side of the kept clock cap
     int persistentKernelMaxWaitSec_ {300}; // --persistent-kernel: give up waiting for kernels after this long; 0 = wait forever
     double tuningStartPowerRiseW_ {5.0}; // immediate-mode fallback: trigger-GPU power rise (W) that starts tuning

@@ -147,6 +147,39 @@ int main()
         CHECK(dev->setCalls().size() == 6);
     }
 
+    // 10% stop width gives 6 tests on every GPU regardless of its clock range.
+    {
+        auto ipsOfClock = [](double mhz) { return mhz >= 1200.0 ? MAX_IPS : MAX_IPS * mhz / 1200.0; };
+        auto powerOfClock = [](double mhz) { const double r = mhz / 1410.0; return 40.0 + 240.0 * r * r; };
+        auto devA100 = std::make_shared<FakeDevice>(846, 1410, ipsOfClock, powerOfClock);
+        devA100->setSearchStopPercent(10.0);
+        std::shared_ptr<Device> baseA100 = devA100;
+        DeviceStateAccumulator accA100(baseA100);
+        Trigger triggerA100{ParamsConfig()};
+        Logger loggerA100("gssclockpct_a100");
+        OptimizationCriterion crit(TargetMetric::MIN_E_X_T);
+        int procStatus = 1;
+        const PowAndPerfResult refA100(MAX_IPS, 1.0, 1410.0, powerOfClock(1410.0), powerOfClock(1410.0), 0.0, 0.0);
+        GoldenSectionSearchAlgorithm gss;
+        gss(baseA100, accA100, triggerA100, crit, refA100, procStatus, child, samplingMs, windowMs, loggerA100);
+        std::printf("gss(clock A100, 10%% stop): calls=%zu\n", devA100->setCalls().size());
+        CHECK(devA100->setCalls().size() == 6);
+
+        auto ips4070 = [](double mhz) { return mhz >= 2300.0 ? MAX_IPS : MAX_IPS * mhz / 2300.0; };
+        auto pwr4070 = [](double mhz) { const double r = mhz / 2895.0; return 40.0 + 240.0 * r * r; };
+        auto dev4070 = std::make_shared<FakeDevice>(1890, 2895, ips4070, pwr4070);
+        dev4070->setSearchStopPercent(10.0);
+        std::shared_ptr<Device> base4070 = dev4070;
+        DeviceStateAccumulator acc4070(base4070);
+        Trigger trigger4070{ParamsConfig()};
+        Logger logger4070("gssclockpct_4070");
+        procStatus = 1;
+        const PowAndPerfResult ref4070(MAX_IPS, 1.0, 2895.0, pwr4070(2895.0), pwr4070(2895.0), 0.0, 0.0);
+        gss(base4070, acc4070, trigger4070, crit, ref4070, procStatus, child, samplingMs, windowMs, logger4070);
+        std::printf("gss(clock 4070Ti, 10%% stop): calls=%zu\n", dev4070->setCalls().size());
+        CHECK(dev4070->setCalls().size() == 6);
+    }
+
     // Polynomial search on a clock range (MHz): values above INT_MAX in micro units.
     {
         auto ipsOfClock = [](double mhz) { return mhz >= 2300.0 ? MAX_IPS : MAX_IPS * mhz / 2300.0; };
