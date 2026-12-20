@@ -53,6 +53,14 @@ void ParamsConfig::printConfigExplained()
             << repeatTuningPeriodInSec_ << " seconds.\n";
     std::cout << "\tFirst tuning window waits "
             << tuningStartDelaySec_ << " seconds before it can start.\n";
+    if (tuningStartOnTrigger_)
+        std::cout << "\tFirst tuning starts when /tmp/trigger_file is touched (at most "
+                  << tuningStartTriggerMaxWaitSec_ << " s wait, 0 = forever).\n";
+    if (tuningStartOnTrigger_ && tuningStartAfterTriggerSec_ > 0)
+        std::cout << "\tFirst search starts " << tuningStartAfterTriggerSec_ << " s after the trigger.\n";
+    if (searchMinPowerW_ > 0 || searchMaxPowerW_ > 0)
+        std::cout << "\tSearch range limited to " << searchMinPowerW_ << "-" << searchMaxPowerW_
+                  << " W (0 = hardware limit), clipped to what the device supports.\n";
     std::cout << "\t--persistent-kernel waits at most "
             << persistentKernelMaxWaitSec_ << " seconds for kernel activity (0 = forever).\n";
     std::cout << "\tImmediate-mode power-rise trigger: "
@@ -95,6 +103,26 @@ void ParamsConfig::loadConfig()
     if (config["keepCapBandW"])
     {
         keepCapBandW_ = config["keepCapBandW"].as<int>();
+    }
+    if (config["tuningStartOnTrigger"])
+    {
+        tuningStartOnTrigger_ = config["tuningStartOnTrigger"].as<int>();
+    }
+    if (config["tuningStartAfterTriggerSec"])
+    {
+        tuningStartAfterTriggerSec_ = config["tuningStartAfterTriggerSec"].as<int>();
+    }
+    if (config["searchMinPowerW"])
+    {
+        searchMinPowerW_ = config["searchMinPowerW"].as<int>();
+    }
+    if (config["searchMaxPowerW"])
+    {
+        searchMaxPowerW_ = config["searchMaxPowerW"].as<int>();
+    }
+    if (config["tuningStartTriggerMaxWaitSec"])
+    {
+        tuningStartTriggerMaxWaitSec_ = config["tuningStartTriggerMaxWaitSec"].as<int>();
     }
     if (config["persistentKernelMaxWaitSec"])
     {
