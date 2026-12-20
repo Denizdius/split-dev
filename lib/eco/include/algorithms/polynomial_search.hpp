@@ -21,7 +21,8 @@
 // It measures 5 caps evenly spread over the search range (highest first),
 // fits a quadratic of energy per instruction and of instructions per second
 // against the cap, picks the cap the models predict to be best for the
-// criterion, and measures that cap once to validate it. The best measured
+// criterion, and measures that cap once to validate it. If that cap was
+// already sampled, the validation is pooled with the sample. The best measured
 // result (reference, samples or validation) wins, so a poor fit can never
 // beat what was actually measured.
 //
@@ -66,10 +67,9 @@ class PolynomialSearchAlgorithm : public SearchAlgorithm
             return static_cast<unsigned>(maxMicro);
         }
 
-        PowAndPerfResult bestResult = reference;
         std::vector<PowAndPerfResult> samples;
         auto measure = [&](int limitMicro) {
-            auto result = measureCandidate(
+            return measureCandidate(
                 static_cast<unsigned long>(limitMicro),
                 device,
                 deviceState,
@@ -80,11 +80,6 @@ class PolynomialSearchAlgorithm : public SearchAlgorithm
                 powerSamplingPeriodInMilliSeconds,
                 tuningTimeWindowInMilliSeconds,
                 logger);
-            if (criterion.isBetter(bestResult, result, reference))
-            {
-                bestResult = result;
-            }
-            return result;
         };
 
         for (const int cap : sampleCaps(minMicro, maxMicro))
@@ -102,7 +97,20 @@ class PolynomialSearchAlgorithm : public SearchAlgorithm
             std::cout << "#--------------------------------\n"
                       << "# Polynomial search predicted cap: " << predicted / 1000 << " mW\n"
                       << "#--------------------------------\n";
-            measure(predicted);
+            auto validation = measure(predicted);
+            // A validation at a cap that was already sampled is pooled with that
+            // sample, so one lucky window can't decide the cap on its own.
+            auto same = std::find_if(samples.begin(), samples.end(), [&](const PowAndPerfResult& r) {
+                return std::lround(r.appliedPowerCapInWatts_) == std::lround(validation.appliedPowerCapInWatts_);
+            });
+            if (same != samples.end()) *same += validation;
+            else samples.push_back(validation);
+        }
+
+        PowAndPerfResult bestResult = reference;
+        for (const auto& r : samples)
+        {
+            if (criterion.isBetter(bestResult, r, reference)) bestResult = r;
         }
 
         if (!(bestResult.appliedPowerCapInWatts_ > 0.0))
