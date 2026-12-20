@@ -10,6 +10,7 @@
 #include "eco.hpp"
 #include "algorithms/linear_search.hpp"
 #include "algorithms/golden_section_search.hpp"
+#include "algorithms/polynomial_search.hpp"
 
 namespace fs = std::filesystem;
 
@@ -144,6 +145,66 @@ int main()
         gss(base, acc, trigger, crit, clockRef, procStatus, child, samplingMs, windowMs, logger);
         std::printf("gss(clock, 100 MHz stop): calls=%zu\n", dev->setCalls().size());
         CHECK(dev->setCalls().size() == 6);
+    }
+
+    // Polynomial search on a clock range (MHz): values above INT_MAX in micro units.
+    {
+        auto ipsOfClock = [](double mhz) { return mhz >= 2300.0 ? MAX_IPS : MAX_IPS * mhz / 2300.0; };
+        auto powerOfClock = [](double mhz) { const double r = mhz / 2880.0; return 40.0 + 240.0 * r * r; };
+        auto dev = std::make_shared<FakeDevice>(1890, 2880, ipsOfClock, powerOfClock);
+        std::shared_ptr<Device> base = dev;
+        DeviceStateAccumulator acc(base);
+        Trigger trigger{ParamsConfig()};
+        Logger logger("polyclock");
+        OptimizationCriterion crit(TargetMetric::MIN_E_X_T);
+        int procStatus = 1;
+        const PowAndPerfResult clockRef(MAX_IPS, 1.0, 2880.0, powerOfClock(2880.0), powerOfClock(2880.0), 0.0, 0.0);
+        PolynomialSearchAlgorithm poly;
+        const unsigned long best = poly(base, acc, trigger, crit, clockRef, procStatus, child,
+                                        samplingMs, windowMs, logger);
+        std::printf("poly(clock): best=%lu, calls=%zu\n", best, dev->setCalls().size());
+        CHECK(dev->setCalls().front() == 2880000000ul);
+        for (auto c : dev->setCalls()) CHECK(c >= 1890000000ul && c <= 2880000000ul);
+        CHECK(best >= 1890000000ul && best <= 2880000000ul);
+    }
+
+    // Polynomial search: 5 evenly spaced caps (highest first) plus one validation,
+    // and the 15% performance limit holds for the cap it returns.
+    {
+        auto dev = std::make_shared<FakeDevice>(100, 250, ipsOfCap, powerOfCap);
+        std::shared_ptr<Device> base = dev;
+        DeviceStateAccumulator acc(base);
+        Trigger trigger{ParamsConfig()};
+        Logger logger("poly");
+        OptimizationCriterion crit(TargetMetric::MIN_E_WITH_PERF_LIMIT, 0.15);
+        int procStatus = 1;
+        PolynomialSearchAlgorithm poly;
+        const unsigned best = poly(base, acc, trigger, crit, reference, procStatus, child,
+                                   samplingMs, windowMs, logger);
+        std::printf("poly: best=%u uW, calls=%zu\n", best, dev->setCalls().size());
+        CHECK(dev->setCalls().size() == 6);
+        CHECK(dev->setCalls()[0] == 250000000ul);
+        CHECK(dev->setCalls()[4] == 100000000ul);
+        for (auto c : dev->setCalls()) CHECK(c >= 100000000ul && c <= 250000000ul);
+        // 15% loss on ips = (cap/175)^2 means cap >= 175*sqrt(0.85) ~ 161 W
+        CHECK(best >= 158000000u && best <= 250000000u);
+    }
+
+    // Polynomial model selection on exact quadratics.
+    {
+        CHECK(PolynomialSearchAlgorithm::sampleCaps(100000000, 200000000).size() == 5);
+        CHECK(PolynomialSearchAlgorithm::sampleCaps(100000000, 100000002).size() == 3);
+        // E/instr has its minimum at 150 W; ips grows linearly with the cap.
+        PolynomialSearchAlgorithm::QuadraticModel epi{1.0, -2.0, 2.0, 100.0, 200.0}; // min at z=0.5
+        PolynomialSearchAlgorithm::QuadraticModel ips{0.5e9, 0.5e9, 0.0, 100.0, 200.0};
+        const PowAndPerfResult ref(1e9, 1.0, 200.0, 200.0, 200.0, 0.0, 0.0);
+        const int e = PolynomialSearchAlgorithm::predictBestCap(100000000, 200000000, epi, ips,
+            OptimizationCriterion(TargetMetric::MIN_E), ref);
+        CHECK(e >= 149000000 && e <= 151000000);
+        // 10% limit: ips >= 0.9e9 means z >= 0.8, i.e. cap >= 180 W
+        const int lim = PolynomialSearchAlgorithm::predictBestCap(100000000, 200000000, epi, ips,
+            OptimizationCriterion(TargetMetric::MIN_E_WITH_PERF_LIMIT, 0.10), ref);
+        CHECK(lim >= 180000000 && lim <= 181000000);
     }
 
     kill(child, SIGKILL);

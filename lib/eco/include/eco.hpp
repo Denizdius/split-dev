@@ -31,6 +31,7 @@
 //----------------------------------------------------------------------------------
 #include "algorithms/linear_search.hpp"
 #include "algorithms/golden_section_search.hpp"
+#include "algorithms/polynomial_search.hpp"
 #include "data_structures/power_and_perf_result.hpp"
 #include "eco_constants.hpp"
 #include "optimization_criterion.hpp"

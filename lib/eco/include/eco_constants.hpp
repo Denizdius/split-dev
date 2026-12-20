@@ -34,7 +34,8 @@ enum class TargetMetric {
 
 enum class SearchType {
     LINEAR_SEARCH,
-    GOLDEN_SECTION_SEARCH
+    GOLDEN_SECTION_SEARCH,
+    POLYNOMIAL_SEARCH
 };
 
 template <class Stream>
@@ -67,6 +68,9 @@ Stream& operator<<(Stream& os, const SearchType& st) {
             break;
         case SearchType::GOLDEN_SECTION_SEARCH :
             os << "Golden Section Search";
+            break;
+        case SearchType::POLYNOMIAL_SEARCH :
+            os << "Polynomial Search";
             break;
         default :
             os << "Undefined search";

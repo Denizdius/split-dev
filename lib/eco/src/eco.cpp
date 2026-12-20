@@ -626,6 +626,10 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
             {
                 algorithm = LinearSearchAlgorithm();
             }
+            else if (searchType == SearchType::POLYNOMIAL_SEARCH)
+            {
+                algorithm = PolynomialSearchAlgorithm();
+            }
             else
             {
                 algorithm = GoldenSectionSearchAlgorithm();
