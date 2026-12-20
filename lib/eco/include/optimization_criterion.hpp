@@ -56,6 +56,16 @@ class OptimizationCriterion
       return false;
     }
 
+    TargetMetric getMetric() const
+    {
+      return metric_;
+    }
+
+    double getK() const
+    {
+      return k_;
+    }
+
     double getMaxPerformanceLoss() const
     {
       return maxPerformanceLoss_;

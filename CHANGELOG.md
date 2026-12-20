@@ -19,6 +19,8 @@ see the versioning policy in the README.
 - `tuningStartPowerRiseW` config parameter (default 5): power-rise fallback for starting tuning, now measured on the trigger GPU (GPU0 on multi-GPU) rather than the summed power.
 - `--async` re-measures the reference run before each GPU's search, so later GPUs are not compared against a reference taken while earlier GPUs were already capped.
 - DEPO restores the default power limits and stops the monitored app on SIGINT/SIGTERM (exit status 128+signal), also with `--keep-cap`.
+- DEPO `--poly`: polynomial fit search, ported from GitLab `akrz/plynomial_search_algorithm`. It measures 5 caps across the search range, fits quadratics of energy per instruction and instructions per second, and validates the predicted cap with one more window. It honours `testPhaseRepeats` and every metric, including `--en-perf-limit`.
+- `--en-perf-limit` now works with `--gss` and `--poly` (it no longer falls back to Linear Search).
 - `configs/llm_vllm.yaml` profile for vLLM/LLM runs (`tuningStartDelaySec: 60`).
 
 ### Changed
