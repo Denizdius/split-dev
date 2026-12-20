@@ -28,7 +28,8 @@ enum class WatchdogStatus {
 enum class TargetMetric {
     MIN_E,
     MIN_E_X_T,
-    MIN_M_PLUS
+    MIN_M_PLUS,
+    MIN_E_WITH_PERF_LIMIT
 };
 
 enum class SearchType {
@@ -47,6 +48,9 @@ Stream& operator<<(Stream& os, const TargetMetric& m) {
             break;
         case TargetMetric::MIN_M_PLUS :
             os << "Min_M_plus";
+            break;
+        case TargetMetric::MIN_E_WITH_PERF_LIMIT :
+            os << "Min_E_perf";
             break;
         default :
             os << "Undefined metric";
