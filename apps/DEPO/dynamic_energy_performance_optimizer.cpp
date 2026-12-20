@@ -21,9 +21,11 @@
 #include "devices/multi_cuda_device.hpp"
 #endif
 #include "devices/intel_device.hpp"
+#include "devices/kernel_counter.hpp"
 
 #include "data_structures/results_container.hpp"
 #include <boost/program_options.hpp>
+#include <filesystem>
 #include <optional>
 #include <vector>
 #include <sstream>
@@ -146,7 +148,7 @@ int findAppStart(int argc, char* argv[])
             return idx + 1 <= argc ? idx + 1 : argc;
         }
         // options that take a separate value
-        idx += (arg == "--gpu" || arg == "--max-perf-loss") ? 2 : 1;
+        idx += (arg == "--gpu" || arg == "--max-perf-loss" || arg == "--perf-counter") ? 2 : 1;
     }
     return idx < argc ? idx : argc;
 }
@@ -220,7 +222,10 @@ int main (int argc, char *argv[])
     desc.add_options()
         ("gpu", po::value<std::string>(), "use GPU backend; accept single ID (e.g., 0) or comma-separated list (e.g., 0,1,2)")
         ("async", "multi-GPU only: same Linear/GSS as single-GPU, once per GPU (other GPUs fixed); CUPTI counts all targets; caps may differ. Not /tmp/trigger_file async tuning")
-        ("pair-check", "async only: before the execution phase, keep both GPUs at the lower cap when that scores better");
+        ("pair-check", "async only: before the execution phase, keep both GPUs at the lower cap when that scores better")
+        ("perf-counter", po::value<std::string>()->default_value("kernels"),
+            "work counter: kernels (CUPTI kernel launches), graphs (kernels plus the kernel nodes of each CUDA Graph launch), "
+            "or tokens (generated tokens from vLLM via profiling_injection/token_counter; no CUPTI injection)");
 #endif
     po::variables_map optionsMap;
     const int appStart = findAppStart(argc, argv);
@@ -281,23 +286,65 @@ int main (int argc, char *argv[])
             return 1;
         }
 
-        // Default only; a user-provided value wins. The injection library flushes counter files
-        // at most every INJECTION_FLUSH_MS. INJECTION_KERNEL_COUNT is left unset on purpose:
-        // if set, it adds a flush every N launches, which raises the write rate at high launch rates.
-        int e1 = setenv("INJECTION_FLUSH_MS", "50", 0);
-        std::string path = readPathInfo();
+        const std::string counterName = optionsMap["perf-counter"].as<std::string>();
+        if (counterName == "kernels")
+            depoPerfCounterSource() = DepoPerfCounterSource::KERNELS;
+        else if (counterName == "graphs")
+            depoPerfCounterSource() = DepoPerfCounterSource::GRAPHS;
+        else if (counterName == "tokens")
+            depoPerfCounterSource() = DepoPerfCounterSource::TOKENS;
+        else
+        {
+            std::cerr << "[DEPO] --perf-counter must be kernels, graphs or tokens (got '" << counterName << "').\n";
+            return 1;
+        }
 
+        std::string path = readPathInfo();
         if (path == "")
         {
             std::cerr << "`/tmp/depo_gpu_path` is empty. You should probably run `./build.sh` in `split/profiling_injection` directory.";
             std::cerr << "\nClosing DEPO called for GPU backend.\n";
             return 1;
         }
-        path = path + "/libinjection_2.so";
 
-        int e2 = setenv("CUDA_INJECTION64_PATH", path.c_str(), 1);
-        std::cout << "ENV1 status: " << e1 << ", INJECTION_FLUSH_MS=" << getenv("INJECTION_FLUSH_MS")
-                  << "\nENV2 status: " << e2 << ", value: " << getenv("CUDA_INJECTION64_PATH") << "\n";
+        if (depoPerfCounterSource() == DepoPerfCounterSource::TOKENS)
+        {
+            // No CUPTI injection: the app's vLLM front end writes tokens_count.<pid> into this directory.
+            // token_counter/sitecustomize.py is loaded by every Python process started with this PYTHONPATH
+            // and patches vLLM's OutputProcessor when (and only if) vLLM imports it.
+            std::error_code ec;
+            const std::string cwd = std::filesystem::current_path(ec).string();
+            std::string pythonPath = path + "/token_counter";
+            if (const char* old = getenv("PYTHONPATH"); old != nullptr && old[0] != '\0')
+            {
+                pythonPath += std::string(":") + old;
+            }
+            setenv("PYTHONPATH", pythonPath.c_str(), 1);
+            setenv("DEPO_TOKEN_COUNTER", "1", 1);
+            setenv("DEPO_COUNTER_DIR", cwd.c_str(), 1);
+            setenv("DEPO_TOKEN_FLUSH_MS", "50", 0);
+            unsetenv("CUDA_INJECTION64_PATH");
+            std::cout << "[DEPO] --perf-counter tokens: work = generated tokens from vLLM (tokens_count.<pid> in "
+                      << cwd << "), no CUPTI injection. PYTHONPATH=" << getenv("PYTHONPATH") << "\n";
+        }
+        else
+        {
+            // Default only; a user-provided value wins. The injection library flushes counter files
+            // at most every INJECTION_FLUSH_MS. INJECTION_KERNEL_COUNT is left unset on purpose:
+            // if set, it adds a flush every N launches, which raises the write rate at high launch rates.
+            int e1 = setenv("INJECTION_FLUSH_MS", "50", 0);
+            setenv("INJECTION_COUNT_GRAPHS",
+                   depoPerfCounterSource() == DepoPerfCounterSource::GRAPHS ? "1" : "0", 1);
+            path = path + "/libinjection_2.so";
+
+            int e2 = setenv("CUDA_INJECTION64_PATH", path.c_str(), 1);
+            std::cout << "ENV1 status: " << e1 << ", INJECTION_FLUSH_MS=" << getenv("INJECTION_FLUSH_MS")
+                      << "\nENV2 status: " << e2 << ", value: " << getenv("CUDA_INJECTION64_PATH") << "\n"
+                      << "[DEPO] --perf-counter " << depoPerfCounterSourceName(depoPerfCounterSource())
+                      << (depoPerfCounterSource() == DepoPerfCounterSource::GRAPHS
+                              ? ": kernel launches plus the kernel nodes of each CUDA Graph launch\n"
+                              : ": kernel launches (CUDA Graph replays not counted)\n");
+        }
     }
     else
     {
@@ -382,6 +429,10 @@ int main (int argc, char *argv[])
         unsetenv("INJECTION_KERNEL_COUNT");
         unsetenv("CUDA_INJECTION64_PATH");
         unsetenv("INJECTION_FLUSH_MS");
+        unsetenv("INJECTION_COUNT_GRAPHS");
+        unsetenv("DEPO_TOKEN_COUNTER");
+        unsetenv("DEPO_COUNTER_DIR");
+        unsetenv("DEPO_TOKEN_FLUSH_MS");
     }
 #endif
 
