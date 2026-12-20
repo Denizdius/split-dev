@@ -148,7 +148,7 @@ int findAppStart(int argc, char* argv[])
             return idx + 1 <= argc ? idx + 1 : argc;
         }
         // options that take a separate value
-        idx += (arg == "--gpu" || arg == "--max-perf-loss") ? 2 : 1;
+        idx += (arg == "--gpu" || arg == "--max-perf-loss" || arg == "--perf-counter") ? 2 : 1;
     }
     return idx < argc ? idx : argc;
 }
