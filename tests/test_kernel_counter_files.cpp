@@ -1,0 +1,40 @@
+#include "check.hpp"
+#include "devices/kernel_counter.hpp"
+
+#include <filesystem>
+#include <fstream>
+#include <unistd.h>
+
+static void writeFile(const std::string& name, const std::string& content)
+{
+    std::ofstream(name) << content;
+}
+
+int main()
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("depo_kc_test_" + std::to_string(getpid()));
+    fs::create_directories(dir);
+    fs::current_path(dir);
+
+    writeFile("kernels_count.1", "10");
+    writeFile("kernels_count.2", "5");
+    writeFile("kernels_count.3.tmp", "999");
+    writeFile("kernels_gpu_0000-65-00.1", "7");
+    writeFile("kernels_gpu_0000-65-00.2", "1");
+    writeFile("kernels_gpu_0000-b3-00.1", "4");
+    writeFile("kernels_gpu_0000-65-00.9.tmp", "500");
+
+    CHECK(sumDepoKernelCountFiles() == 15ULL);
+    CHECK(sumDepoPerGpuKernelCountFiles("0000-65-00") == 8ULL);
+    CHECK(sumDepoPerGpuKernelCountFiles("0000-b3-00") == 4ULL);
+    CHECK(sumDepoPerGpuKernelCountFiles("0000-ff-00") == 0ULL);
+
+    clearDepoKernelCounterFiles();
+    CHECK(sumDepoKernelCountFiles() == 0ULL);
+    CHECK(sumDepoPerGpuKernelCountFiles("0000-65-00") == 0ULL);
+
+    fs::current_path(fs::temp_directory_path());
+    fs::remove_all(dir);
+    return TEST_RESULT();
+}

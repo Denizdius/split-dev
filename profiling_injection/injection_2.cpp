@@ -28,6 +28,8 @@ using ::std::cerr;
 using ::std::cout;
 using ::std::endl;
 
+#include <atomic>
+#include <chrono>
 #include <mutex>
 using ::std::mutex;
 
@@ -43,6 +45,7 @@ using ::std::unordered_set;
 #include <vector>
 using ::std::vector;
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -296,50 +299,57 @@ EndSession(
     CUPTI_API_CALL(cuptiProfilerCounterDataImageInitialize(&initializeParams));
 }
 
-#include <fstream>
-std::ofstream kernelCounterFile;
-unsigned long long int globalCounter = 0;
+// ---------------------------------------------------------------------------
+// DEPO kernel counting. The launch callback is on the hot path of every CUDA
+// launch, so it only touches atomics (no mutex, no file I/O unless a flush is due).
+//   kernels_count.<pid>                total launches of this process
+//   kernels_gpu_<domain-bus-dev>.<pid> launches per GPU, keyed by PCI bus ID
+//                                      (lowercase hex, ':' replaced by '-')
+// Files are written to <name>.tmp and rename()d over the final name, so a reader
+// never sees a truncated file.
+// ---------------------------------------------------------------------------
+static const int kMaxDevices = 64;
+static std::atomic<unsigned long long> globalCounter(0);
+static std::atomic<unsigned long long> perDeviceCounts[kMaxDevices];
+// Per CUDA ordinal PCI key; written under ctxDataMutex at context creation.
+static string deviceBusKey[kMaxDevices];
+static std::atomic<bool> deviceKeyKnown[kMaxDevices];
+// CUcontext -> CUDA ordinal (guarded by ctxDataMutex); also needed for contexts the profiler cannot handle.
+static unordered_map<CUcontext, int> ctxDevice;
 
-// DEPO async multi-GPU: per-GPU kernel counts; kernels_count = sum (total activity on targets).
-static std::vector<int> depoTargetGpuIds;
-static bool depoAsyncMultiGpuEnabled = false;
-static std::unordered_map<int, unsigned long long> perDeviceKernelCounts;
+// Flush control.
+static std::atomic<long long> lastFlushNs(0);
+static long long flushIntervalNs = 50LL * 1000 * 1000;
+static unsigned long long flushEveryKernels = 0; // 0 = disabled (INJECTION_KERNEL_COUNT)
+static mutex flushMutex;
+
+static long long
+NowNs()
+{
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 static void
-ParseDepoAsyncEnv()
+ReadFlushConfig()
 {
-    static bool parsed = false;
-    if (parsed)
+    const char *ms = getenv("INJECTION_FLUSH_MS");
+    if (ms != NULL)
     {
-        return;
-    }
-    parsed = true;
-    const char *async = getenv("DEPO_ASYNC_MULTI_GPU");
-    const char *ids = getenv("DEPO_TARGET_GPU_IDS");
-    if (!async || strcmp(async, "1") != 0 || !ids || ids[0] == '\0')
-    {
-        return;
-    }
-    depoAsyncMultiGpuEnabled = true;
-    std::string s(ids);
-    size_t start = 0;
-    while (start < s.size())
-    {
-        size_t comma = s.find(',', start);
-        if (comma == std::string::npos)
+        long v = atol(ms);
+        if (v >= 0)
         {
-            comma = s.size();
+            flushIntervalNs = static_cast<long long>(v) * 1000LL * 1000LL;
         }
-        std::string token = s.substr(start, comma - start);
-        if (!token.empty())
-        {
-            depoTargetGpuIds.push_back(atoi(token.c_str()));
-        }
-        start = comma + 1;
     }
-    if (depoTargetGpuIds.empty())
+    const char *n = getenv("INJECTION_KERNEL_COUNT");
+    if (n != NULL)
     {
-        depoAsyncMultiGpuEnabled = false;
+        long v = atol(n);
+        if (v >= 1)
+        {
+            flushEveryKernels = static_cast<unsigned long long>(v);
+        }
     }
 }
 
@@ -350,25 +360,100 @@ DepoCounterPid()
     return pid;
 }
 
-// One file per process. Several vLLM workers otherwise truncate the same
-// kernels_count file and the reader sees the counter jump backwards.
+// One file per process (several vLLM workers otherwise overwrite each other), written atomically.
 static void
-WriteKernelsCountFile(unsigned long long value)
+WriteCounterFileAtomic(const std::string &name, unsigned long long value)
 {
-    const std::string name = std::string("kernels_count.") + std::to_string(DepoCounterPid());
-    kernelCounterFile.open(name.c_str(), std::ios::out | std::ios::trunc);
-    kernelCounterFile << value << std::flush;
-    kernelCounterFile.close();
+    const std::string tmp = name + ".tmp";
+    FILE *f = fopen(tmp.c_str(), "w");
+    if (f == NULL)
+    {
+        return;
+    }
+    const int ok = fprintf(f, "%llu", value);
+    const int cl = fclose(f);
+    if (ok < 0 || cl != 0)
+    {
+        remove(tmp.c_str());
+        return;
+    }
+    if (rename(tmp.c_str(), name.c_str()) != 0)
+    {
+        remove(tmp.c_str());
+    }
 }
 
+// Write all counter files. Caller must hold flushMutex.
 static void
-WritePerGpuKernelCountFile(int deviceId, unsigned long long value)
+FlushCounterFiles()
 {
-    const std::string name = std::string("kernels_gpu_") + std::to_string(deviceId)
-        + "." + std::to_string(DepoCounterPid());
-    kernelCounterFile.open(name.c_str(), std::ios::out | std::ios::trunc);
-    kernelCounterFile << value << std::flush;
-    kernelCounterFile.close();
+    const std::string pid = std::to_string(DepoCounterPid());
+    WriteCounterFileAtomic(std::string("kernels_count.") + pid, globalCounter.load(std::memory_order_relaxed));
+    for (int i = 0; i < kMaxDevices; ++i)
+    {
+        if (!deviceKeyKnown[i].load(std::memory_order_acquire))
+        {
+            continue;
+        }
+        const unsigned long long c = perDeviceCounts[i].load(std::memory_order_relaxed);
+        if (c == 0ULL)
+        {
+            continue;
+        }
+        std::string key = deviceBusKey[i];
+        std::replace(key.begin(), key.end(), ':', '-');
+        WriteCounterFileAtomic(std::string("kernels_gpu_") + key + "." + pid, c);
+    }
+}
+
+// Never blocks the launching thread: if another thread is flushing, skip.
+static void
+MaybeFlush(unsigned long long total)
+{
+    const long long now = NowNs();
+    bool due = (now - lastFlushNs.load(std::memory_order_relaxed)) >= flushIntervalNs;
+    if (!due && flushEveryKernels > 0 && (total % flushEveryKernels) == 0ULL)
+    {
+        due = true;
+    }
+    if (!due)
+    {
+        return;
+    }
+    if (!flushMutex.try_lock())
+    {
+        return;
+    }
+    std::lock_guard<mutex> guard(flushMutex, std::adopt_lock);
+    lastFlushNs.store(now, std::memory_order_relaxed);
+    FlushCounterFiles();
+}
+
+// Resolve the CUDA ordinal of a context; -1 if unknown. Thread-local cache avoids the mutex.
+static int
+DeviceOrdinalForContext(CUcontext ctx)
+{
+    static thread_local CUcontext cachedCtx = NULL;
+    static thread_local int cachedDev = -1;
+    if (ctx != NULL && ctx == cachedCtx)
+    {
+        return cachedDev;
+    }
+    int dev = -1;
+    {
+        std::lock_guard<mutex> lock(ctxDataMutex);
+        auto it = ctxDevice.find(ctx);
+        if (it != ctxDevice.end())
+        {
+            dev = it->second;
+        }
+    }
+    if (dev >= 0)
+    {
+        cachedCtx = ctx;
+        cachedDev = dev;
+    }
+    return dev;
 }
 
 // Clean up at end of execution
@@ -376,21 +461,24 @@ static void
 EndExecution()
 {
     CUPTI_API_CALL(cuptiGetLastError());
-    ctxDataMutex.lock();
-
-    for (auto itr = contextData.begin(); itr != contextData.end(); ++itr)
     {
-        CtxProfilerData &data = itr->second;
-
-        if (data.curRanges > 0)
+        std::lock_guard<mutex> lock(ctxDataMutex);
+        for (auto itr = contextData.begin(); itr != contextData.end(); ++itr)
         {
-            PrintData(data);
-            data.curRanges = 0;
+            CtxProfilerData &data = itr->second;
+
+            if (data.curRanges > 0)
+            {
+                PrintData(data);
+                data.curRanges = 0;
+            }
         }
     }
-
-    ctxDataMutex.unlock();
-    cout << "[DEBUG] total kernels counted: " << globalCounter << "." << std::endl;
+    {
+        std::lock_guard<mutex> lock(flushMutex);
+        FlushCounterFiles();
+    }
+    cout << "[DEBUG] total kernels counted: " << globalCounter.load() << "." << std::endl;
 }
 
 // Callback handler
@@ -406,88 +494,26 @@ ProfilerCallbackHandler(
     CUptiResult res;
     if (domain == CUPTI_CB_DOMAIN_DRIVER_API)
     {
-        // For a driver call to launch a kernel:
-        if (callbackId == CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel)
+        // For a driver call to launch a kernel (count on entry only):
+        if (callbackId == CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel
+            || callbackId == CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel_ptsz
+            || callbackId == CUPTI_DRIVER_TRACE_CBID_cuLaunchKernelEx
+            || callbackId == CUPTI_DRIVER_TRACE_CBID_cuLaunchKernelEx_ptsz
+            || callbackId == CUPTI_DRIVER_TRACE_CBID_cuLaunchCooperativeKernel
+            || callbackId == CUPTI_DRIVER_TRACE_CBID_cuLaunchCooperativeKernel_ptsz)
         {
             CUpti_CallbackData const *pData = static_cast<CUpti_CallbackData const *>(pCallbackData);
             CUcontext ctx = pData->context;
 
-            // On entry, enable / update profiling as needed
             if (pData->callbackSite == CUPTI_API_ENTER)
             {
-                ParseDepoAsyncEnv();
-                ctxDataMutex.lock();
-
-                if (depoAsyncMultiGpuEnabled && !depoTargetGpuIds.empty())
+                const unsigned long long total = globalCounter.fetch_add(1, std::memory_order_relaxed) + 1;
+                const int dev = DeviceOrdinalForContext(ctx);
+                if (dev >= 0 && dev < kMaxDevices)
                 {
-                    int maxNumRanges = 1;
-                    const char *pEnvVar = getenv("INJECTION_KERNEL_COUNT");
-                    if (pEnvVar != NULL)
-                    {
-                        int v = atoi(pEnvVar);
-                        if (v >= 1)
-                        {
-                            maxNumRanges = v;
-                        }
-                    }
-                    if (contextData.count(ctx) > 0)
-                    {
-                        maxNumRanges = contextData[ctx].maxNumRanges;
-                        const int devId = contextData[ctx].deviceId;
-                        for (int tid : depoTargetGpuIds)
-                        {
-                            if (tid == devId)
-                            {
-                                perDeviceKernelCounts[devId]++;
-                                break;
-                            }
-                        }
-                    }
-                    ++globalCounter;
-
-                    if (globalCounter > 0ULL
-                        && maxNumRanges > 0
-                        && (globalCounter % static_cast<unsigned long long>(maxNumRanges)) == 0ULL)
-                    {
-                        WriteKernelsCountFile(globalCounter);
-                        for (int tid : depoTargetGpuIds)
-                        {
-                            auto it = perDeviceKernelCounts.find(tid);
-                            if (it != perDeviceKernelCounts.end() && it->second > 0ULL)
-                            {
-                                WritePerGpuKernelCountFile(tid, it->second);
-                            }
-                        }
-                    }
+                    perDeviceCounts[dev].fetch_add(1, std::memory_order_relaxed);
                 }
-                else
-                {
-                    ++globalCounter;
-                    int maxNumRanges = 10;
-                    if (contextData.count(ctx) > 0)
-                    {
-                        maxNumRanges = contextData[ctx].maxNumRanges;
-                    }
-                    else
-                    {
-                        char *pEnvVar = getenv("INJECTION_KERNEL_COUNT");
-                        if (pEnvVar != NULL)
-                        {
-                            int v = atoi(pEnvVar);
-                            if (v >= 1)
-                            {
-                                maxNumRanges = v;
-                            }
-                        }
-                    }
-                    if (maxNumRanges > 0
-                        && (globalCounter % static_cast<unsigned long long>(maxNumRanges)) == 0ULL)
-                    {
-                        WriteKernelsCountFile(globalCounter);
-                    }
-                }
-
-                ctxDataMutex.unlock();
+                MaybeFlush(total);
                 // // Check for this context in the configured contexts
                 // // If not configured, it isn't compatible with profiling
                 // ctxDataMutex.lock();
@@ -539,7 +565,21 @@ ProfilerCallbackHandler(
             CUPTI_API_CALL(cuptiProfilerDeviceSupported(&params));
 
             // If valid for profiling, set up profiler and save to shared structure
-            ctxDataMutex.lock();
+            std::unique_lock<mutex> ctxLock(ctxDataMutex);
+
+            // Record CUDA ordinal and PCI bus ID key for DEPO per-GPU kernel counts (independent of profiler support).
+            ctxDevice[ctx] = data.deviceId;
+            if (data.deviceId >= 0 && data.deviceId < kMaxDevices)
+            {
+                char keyBuf[32];
+                snprintf(keyBuf, sizeof(keyBuf), "%04x:%02x:%02x",
+                         static_cast<unsigned>(data.deviceProp.pciDomainID),
+                         static_cast<unsigned>(data.deviceProp.pciBusID),
+                         static_cast<unsigned>(data.deviceProp.pciDeviceID));
+                deviceBusKey[data.deviceId] = keyBuf;
+                deviceKeyKnown[data.deviceId].store(true, std::memory_order_release);
+            }
+
             if (params.isSupported == CUPTI_PROFILER_CONFIGURATION_SUPPORTED)
             {
                 // Update shared structures
@@ -590,7 +630,7 @@ ProfilerCallbackHandler(
                     ::std::cerr << "\tWSL is not supported" << ::std::endl;
             }
             }
-            ctxDataMutex.unlock();
+            ctxLock.unlock();
         }
     }
 
@@ -606,6 +646,11 @@ RegisterCallbacks()
     CUPTI_API_CALL(cuptiSubscribe(&subscriber, (CUpti_CallbackFunc)ProfilerCallbackHandler, NULL));
     // Runtime callback domain is needed for kernel launch callbacks
     CUPTI_API_CALL(cuptiEnableCallback(1, subscriber, CUPTI_CB_DOMAIN_DRIVER_API, CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel));
+    CUPTI_API_CALL(cuptiEnableCallback(1, subscriber, CUPTI_CB_DOMAIN_DRIVER_API, CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel_ptsz));
+    CUPTI_API_CALL(cuptiEnableCallback(1, subscriber, CUPTI_CB_DOMAIN_DRIVER_API, CUPTI_DRIVER_TRACE_CBID_cuLaunchKernelEx));
+    CUPTI_API_CALL(cuptiEnableCallback(1, subscriber, CUPTI_CB_DOMAIN_DRIVER_API, CUPTI_DRIVER_TRACE_CBID_cuLaunchKernelEx_ptsz));
+    CUPTI_API_CALL(cuptiEnableCallback(1, subscriber, CUPTI_CB_DOMAIN_DRIVER_API, CUPTI_DRIVER_TRACE_CBID_cuLaunchCooperativeKernel));
+    CUPTI_API_CALL(cuptiEnableCallback(1, subscriber, CUPTI_CB_DOMAIN_DRIVER_API, CUPTI_DRIVER_TRACE_CBID_cuLaunchCooperativeKernel_ptsz));
     // Resource callback domain is needed for context creation callbacks
     CUPTI_API_CALL(cuptiEnableCallback(1, subscriber, CUPTI_CB_DOMAIN_RESOURCE, CUPTI_CBID_RESOURCE_CONTEXT_CREATED));
 
@@ -624,7 +669,8 @@ InitializeInjection()
     {
         injectionInitialized = true;
 
-        ParseDepoAsyncEnv();
+        ReadFlushConfig();
+        lastFlushNs.store(NowNs(), std::memory_order_relaxed);
 
         // Read in optional list of metrics to gather
         char *pMetricEnv = getenv("INJECTION_METRICS");

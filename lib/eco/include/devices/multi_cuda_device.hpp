@@ -67,6 +67,7 @@ class MultiCudaDevice : public Device
     void validateDeviceIds() const;
     std::vector<int> deviceIDs_;
     std::vector<nvmlDevice_t> deviceHandles_;
+    std::vector<std::string> busKeys_; // per selected GPU: "%04x-%02x-%02x" PCI key (empty if unknown)
     std::vector<double> defaultPowerLimitInWatts_;
     bool asyncIndependentPerGpuCaps_ {false};
     std::vector<unsigned long> currentCapsMicroW_;

@@ -22,20 +22,32 @@
 #include <string>
 #include <system_error>
 
-// Per-process kernel counter files written by the CUPTI injection library.
-// Each process writes kernels_count.<pid> so workers cannot overwrite each other.
-// DEPO sums those files. A missing directory or a half-written file contributes nothing.
+// Kernel counter files written by the CUPTI injection library (flushed periodically, atomically via rename):
+//   kernels_count.<pid>                  total launches of that process
+//   kernels_gpu_<domain-bus-dev>.<pid>   launches on one GPU, keyed by lowercase-hex PCI bus ID (e.g. kernels_gpu_0000-65-00.1234)
+// Each process writes its own files so workers cannot overwrite each other.
+// DEPO sums those files. A missing directory or a half-written file contributes nothing; *.tmp files are ignored.
+
+inline bool hasDepoKernelCounterPrefix(const std::string& name, const std::string& prefix)
+{
+    if (name.size() >= 4 && name.compare(name.size() - 4, 4, ".tmp") == 0)
+    {
+        return false;
+    }
+    return name == prefix || name.rfind(prefix + ".", 0) == 0;
+}
 
 inline bool isDepoKernelCounterFile(const std::string& name)
 {
-    if (name == "kernels_count" || name.rfind("kernels_count.", 0) == 0)
+    if (name.size() >= 4 && name.compare(name.size() - 4, 4, ".tmp") == 0)
     {
-        return true;
+        return true; // stale temporary files are removed on clear as well
     }
-    return name.rfind("kernels_gpu_", 0) == 0;
+    return name == "kernels_count" || name.rfind("kernels_count.", 0) == 0 || name.rfind("kernels_gpu_", 0) == 0;
 }
 
-inline unsigned long long sumDepoKernelCountFiles()
+/// Sum the first-line values of all regular files in the cwd whose name matches \p prefix(.<pid>).
+inline unsigned long long sumDepoKernelCountFilesWithPrefix(const std::string& prefix)
 {
     namespace fs = std::filesystem;
     unsigned long long sum = 0;
@@ -57,7 +69,7 @@ inline unsigned long long sumDepoKernelCountFiles()
             continue;
         }
         const std::string name = it->path().filename().string();
-        if (!(name == "kernels_count" || name.rfind("kernels_count.", 0) == 0))
+        if (!hasDepoKernelCounterPrefix(name, prefix))
         {
             continue;
         }
@@ -84,6 +96,17 @@ inline unsigned long long sumDepoKernelCountFiles()
         }
     }
     return sum;
+}
+
+inline unsigned long long sumDepoKernelCountFiles()
+{
+    return sumDepoKernelCountFilesWithPrefix("kernels_count");
+}
+
+/// \p busKey is the PCI bus ID in file-name form, e.g. "0000-65-00".
+inline unsigned long long sumDepoPerGpuKernelCountFiles(const std::string& busKey)
+{
+    return sumDepoKernelCountFilesWithPrefix("kernels_gpu_" + busKey);
 }
 
 inline void clearDepoKernelCounterFiles()

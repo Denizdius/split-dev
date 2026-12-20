@@ -1,3 +1,4 @@
+#include <cstdint>
 #include <nvperf_host.h>
 
 #define RETURN_IF_NVPW_ERROR(retval, actual)                                        \
