@@ -25,6 +25,14 @@
 // 128+signal if it was killed. -1 until one has been reaped.
 inline std::atomic<int> g_lastChildExitCode {-1};
 
+// Set by the signal watcher as soon as SIGINT/SIGTERM arrives so the main
+// thread stops issuing new caps or entering new tuning phases.
+inline std::atomic<bool> g_terminationRequested {false};
+
+inline void requestTermination() { g_terminationRequested.store(true); }
+inline bool isTerminationRequested() { return g_terminationRequested.load(); }
+inline void resetTerminationRequested() { g_terminationRequested.store(false); }
+
 inline void recordChildExit(int rawStatus)
 {
     if (WIFEXITED(rawStatus)) g_lastChildExitCode.store(WEXITSTATUS(rawStatus));
@@ -40,6 +48,11 @@ inline int lastChildExitCode() { return g_lastChildExitCode.load(); }
 // has finished for any reason, and leaves it untouched while it runs.
 inline void updateChildStatus(pid_t childPid, int& status)
 {
+    if (isTerminationRequested())
+    {
+        status = 0;
+        return;
+    }
     int raw = 0;
     const pid_t r = waitpid(childPid, &raw, WNOHANG);
     if (r == childPid)

@@ -207,6 +207,26 @@ int main()
         CHECK(lim >= 180000000 && lim <= 181000000);
     }
 
+    // Termination flag stops updateChildStatus and measureCandidate immediately.
+    {
+        auto dev = std::make_shared<FakeDevice>(100, 250, ipsOfCap, powerOfCap);
+        std::shared_ptr<Device> base = dev;
+        DeviceStateAccumulator acc(base);
+        Trigger trigger{ParamsConfig()};
+        Logger logger("term");
+        int procStatus = 1;
+        requestTermination();
+        updateChildStatus(child, procStatus);
+        CHECK(procStatus == 0);
+        procStatus = 1;
+        SearchAlgorithm::measureCandidate(200000000ul, base, acc, trigger, reference,
+                                          procStatus, child, samplingMs, windowMs, logger);
+        CHECK(procStatus == 0);
+        CHECK(dev->setCalls().empty());
+        resetTerminationRequested();
+        CHECK(!isTerminationRequested());
+    }
+
     kill(child, SIGKILL);
     waitpid(child, nullptr, 0);
     fs::current_path("/");

@@ -28,6 +28,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
 #include <algorithm>
 #include "plot_builder.hpp"
@@ -128,6 +129,7 @@ void Eco::installSignalHandling()
         {
             const int sig = sigtimedwait(&set, nullptr, &timeout);
             if (sig < 0) continue; // timeout or EINTR
+            requestTermination();
             const pid_t child = g_monitoredChild.load();
             const char msg[] = "\n[DEPO] Termination signal received: stopping the app and restoring default power limits.\n";
             if (write(STDERR_FILENO, msg, sizeof(msg) - 1) < 0) { /* ignore */ }
@@ -487,6 +489,11 @@ void Eco::execPhase(
     PowAndPerfResult& refResult,
     const std::optional<std::vector<unsigned long>>& perGpuCapsMicroW)
 {
+    if (isTerminationRequested())
+    {
+        status = 0;
+        return;
+    }
     int repetitionPeriodInUs = cfg_.repeatTuningPeriodInSec_ * 1e6 + cfg_.usTestPhasePeriod_;
     if (perGpuCapsMicroW.has_value()
         && perGpuCapsMicroW->size() == device_->getNumSubdevices()
@@ -986,64 +993,89 @@ void Eco::modifyWatchdog(WatchdogStatus status) {
     watchdog.close();
 }
 
+static bool isGnuplotInPath()
+{
+    const char* pathEnv = std::getenv("PATH");
+    if (!pathEnv) return false;
+    std::stringstream ss(pathEnv);
+    std::string dir;
+    while (std::getline(ss, dir, ':'))
+    {
+        if (dir.empty()) dir = ".";
+        if (access((dir + "/gnuplot").c_str(), X_OK) == 0) return true;
+    }
+    return false;
+}
+
 void Eco::plotPowerLog(std::optional<FinalPowerAndPerfResult> results, std::string appCommand, bool plotDynamicMetrics)
 {
     logger_.flush();
     const auto f = logger_.getPowerFileName();
     // std::string imgFileName = outPowerFileName_;
     std::cout << "Processing " << f << " file...\n";
-    std::string imgFileName = f;
-    PlotBuilder p(imgFileName.replace(imgFileName.end() - 3,
-                                      imgFileName.end(),
-                                      "png"));
-    p.setPlotTitle(device_->getDeviceTypeString() + " power log: " + device_->getName() + " running " + appCommand, 16);
-    std::stringstream ss;
-    if(results)
+    const bool hasGnuplot = isGnuplotInPath();
+    if (!hasGnuplot)
     {
-        ss << std::fixed << std::setprecision(3)
-        << "Total E: " << results->energy << " J"
-        << "    Total time: " << results->time_.totalTime_ << " s"
-        << "    av. Power: " << results->pkgPower << " W";
-        // << "    last powercap: " << results->powercap << " W";
-    }
-    Series powerCap (f, 1, 2, "P cap [W]");
-    Series currPower (f, 1, 3, "P[W]");
-    Series smaPower (f, 1, 4, "SMA P[W]");
-    Series currENG (f, 1, 7, "ENG");
-    Series currEDP (f, 1, 8, "EDP");
-    Series currPERF (f, 1, 9, "PERF");
-
-    // In clock-cap mode column 2 holds MHz, which does not share the power axis.
-    const bool clockMode = device_->isClockCapMode();
-    if (!plotDynamicMetrics)
-    {
-        p.setSimpleSubtitle(ss.str(), 12);
-        if (clockMode) p.plotPowerLog({currPower, smaPower});
-        else p.plotPowerLog({powerCap, currPower,smaPower});
+        std::cout << "[DEPO] gnuplot not found in PATH; skipping PNG plot generation.\n";
     }
     else
     {
-        Series dyn_en (f, 1, 11, "Dyn. EN");
-        Series dyn_edp (f, 1, 12, "Dyn. EDP");
-        Series dyn_eds (f, 1, 13, "Dyn. EDS");
-        Series dyn_perf (f, 1, 10, "Dyn. Perf");
-        p.setSimpleSubtitle(ss.str(), 12, 0.92);
-        p.plotPowerLogWithDynamicMetrics(
-            clockMode ? std::vector<Series>{currPower, smaPower} : std::vector<Series>{powerCap, currPower, smaPower},
-            {dyn_en, dyn_edp, dyn_eds, dyn_perf});
+        std::string imgFileName = f;
+        PlotBuilder p(imgFileName.replace(imgFileName.end() - 3,
+                                          imgFileName.end(),
+                                          "png"));
+        p.setPlotTitle(device_->getDeviceTypeString() + " power log: " + device_->getName() + " running " + appCommand, 16);
+        std::stringstream ss;
+        if(results)
+        {
+            ss << std::fixed << std::setprecision(3)
+            << "Total E: " << results->energy << " J"
+            << "    Total time: " << results->time_.totalTime_ << " s"
+            << "    av. Power: " << results->pkgPower << " W";
+            // << "    last powercap: " << results->powercap << " W";
+        }
+        Series powerCap (f, 1, 2, "P cap [W]");
+        Series currPower (f, 1, 3, "P[W]");
+        Series smaPower (f, 1, 4, "SMA P[W]");
+        Series currENG (f, 1, 7, "ENG");
+        Series currEDP (f, 1, 8, "EDP");
+        Series currPERF (f, 1, 9, "PERF");
+
+        // In clock-cap mode column 2 holds MHz, which does not share the power axis.
+        const bool clockMode = device_->isClockCapMode();
+        if (!plotDynamicMetrics)
+        {
+            p.setSimpleSubtitle(ss.str(), 12);
+            if (clockMode) p.plotPowerLog({currPower, smaPower});
+            else p.plotPowerLog({powerCap, currPower,smaPower});
+        }
+        else
+        {
+            Series dyn_en (f, 1, 11, "Dyn. EN");
+            Series dyn_edp (f, 1, 12, "Dyn. EDP");
+            Series dyn_eds (f, 1, 13, "Dyn. EDS");
+            Series dyn_perf (f, 1, 10, "Dyn. Perf");
+            p.setSimpleSubtitle(ss.str(), 12, 0.92);
+            p.plotPowerLogWithDynamicMetrics(
+                clockMode ? std::vector<Series>{currPower, smaPower} : std::vector<Series>{powerCap, currPower, smaPower},
+                {dyn_en, dyn_edp, dyn_eds, dyn_perf});
+        }
     }
     // If per-subdevice CSVs exist, render PNGs per GPU using same styles minimal
     if (device_->getNumSubdevices() > 1)
     {
-        for (size_t i = 0; i < device_->getNumSubdevices(); ++i)
+        if (hasGnuplot)
         {
-            const auto csv = logger_.getPerSubdeviceFileName(i);
-            std::string img = csv;
-            PlotBuilder ps(img.replace(img.end()-3, img.end(), "png"));
-            ps.setPlotTitle(device_->getSubdeviceLabel(i) + " power log: " + device_->getName(), 16);
-            Series pcap(csv, 1, 2, "P cap [W]");
-            Series pav(csv, 1, 3, "P[W]");
-            ps.plotPowerLog({pcap, pav});
+            for (size_t i = 0; i < device_->getNumSubdevices(); ++i)
+            {
+                const auto csv = logger_.getPerSubdeviceFileName(i);
+                std::string img = csv;
+                PlotBuilder ps(img.replace(img.end()-3, img.end(), "png"));
+                ps.setPlotTitle(device_->getSubdeviceLabel(i) + " power log: " + device_->getName(), 16);
+                Series pcap(csv, 1, 2, "P cap [W]");
+                Series pav(csv, 1, 3, "P[W]");
+                ps.plotPowerLog({pcap, pav});
+            }
         }
         // Produce average_result.csv and summed_results.csv
         // Here we approximate averages over entire run using totals from devStateGlobal_
