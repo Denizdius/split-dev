@@ -64,6 +64,7 @@ class MultiCudaDevice : public Device
 
     nvmlReturn_t nvResult_ {NVML_SUCCESS};
     unsigned int deviceCount_ {0};
+    void validateDeviceIds() const;
     std::vector<int> deviceIDs_;
     std::vector<nvmlDevice_t> deviceHandles_;
     std::vector<double> defaultPowerLimitInWatts_;

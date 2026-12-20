@@ -22,6 +22,8 @@
 #include <optional>
 #include <vector>
 #include <functional>
+#include <atomic>
+#include <thread>
 // Workaround: below two has to be included in such order to ensure no warnings
 //             about macro redefinitions. Some of the macros in Rapl.hpp are already
 //             defined in types.h included by cpucounters.h but not all of them.
@@ -96,6 +98,12 @@ class Eco
     void enableDecisionLog() { logDecisions_ = true; }
     void enableKeepCap() { keepCap_ = true; }
     void enablePairCheck() { pairCheck_ = true; }
+    // Call first thing in main(), before any thread is created: blocks SIGINT/SIGTERM
+    // in the calling thread (inherited by later threads) so only the watcher sees them.
+    static void blockTerminationSignals();
+    // Starts a watcher thread that, on SIGINT/SIGTERM, forwards the signal to the
+    // monitored app, restores the default power limits and _exit()s with 128+signo.
+    void installSignalHandling();
     const std::vector<double>& lastPerGpuCapsWatts() const { return lastPerGpuCapsW_; }
 
   protected:
@@ -104,6 +112,8 @@ class Eco
     bool logDecisions_ {false};
     bool keepCap_ {false};
     bool pairCheck_ {false};
+    std::thread signalThread_;
+    std::atomic<bool> signalThreadStop_ {false};
     std::vector<double> lastPerGpuCapsW_;
     Trigger trigger_;
     std::shared_ptr<Device> device_;

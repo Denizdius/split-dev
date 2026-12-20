@@ -42,7 +42,11 @@ struct PowAndPerfResult {
     double getInstrPerJoule() const { return instructionsCount_/energyInJoules_; }
     double getEnergyPerInstr() const { return energyInJoules_/instructionsCount_; }
     double getEnergyTimeProd() const { return getInstrPerSecond() * getInstrPerSecond() / averageCorePowerInWatts_; }
-    double checkPlusMetric(PowAndPerfResult ref, double k);
+    // Pure computation of the EDS (plus) metric relative to ref; does not touch myPlusMetric_.
+    // Equals 1.0 when compared against itself.
+    double computePlusMetric(const PowAndPerfResult& ref, double k) const;
+    // Computes the metric and also caches it in myPlusMetric_ (for logging/compat).
+    double checkPlusMetric(const PowAndPerfResult& ref, double k);
     friend std::ostream& operator<<(std::ostream&, const PowAndPerfResult&);
     bool isRightBetter(PowAndPerfResult&, TargetMetric = TargetMetric::MIN_E);
     double instructionsCount_ {0.01};

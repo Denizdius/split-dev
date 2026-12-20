@@ -125,3 +125,9 @@ target_compile_definitions(test_search_algorithms PRIVATE SPLIT_SOURCE_DIR="${CM
 target_link_libraries(test_search_algorithms eco ${COMMON_LIBS})
 add_dependencies(test_search_algorithms eco pcm)
 add_test(NAME test_search_algorithms COMMAND test_search_algorithms)
+
+add_executable(test_counter_drop tests/test_counter_drop.cpp)
+target_include_directories(test_counter_drop PRIVATE ${CMAKE_SOURCE_DIR}/lib/eco/include)
+target_link_libraries(test_counter_drop eco ${COMMON_LIBS})
+add_dependencies(test_counter_drop eco pcm)
+add_test(NAME test_counter_drop COMMAND test_counter_drop)

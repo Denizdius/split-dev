@@ -24,9 +24,11 @@ class OptimizationCriterion
   public:
     explicit OptimizationCriterion(
       TargetMetric metric,
-      double maxPerformanceLoss = 0.03) :
+      double maxPerformanceLoss = 0.03,
+      double k = 2.0) :
       metric_(metric),
-      maxPerformanceLoss_(maxPerformanceLoss)
+      maxPerformanceLoss_(maxPerformanceLoss),
+      k_(k)
     {
     }
 
@@ -44,7 +46,8 @@ class OptimizationCriterion
           return candidate.getEnergyTimeProd() > currentBest.getEnergyTimeProd();
 
         case TargetMetric::MIN_M_PLUS:
-          return candidate.myPlusMetric_ < currentBest.myPlusMetric_;
+          return candidate.computePlusMetric(reference, k_) <
+                 currentBest.computePlusMetric(reference, k_);
 
         case TargetMetric::MIN_E_WITH_PERF_LIMIT:
           return isConstrainedEnergyBetter(currentBest, candidate, reference);
@@ -113,4 +116,5 @@ class OptimizationCriterion
 
     TargetMetric metric_;
     double maxPerformanceLoss_;
+    double k_;
 };
