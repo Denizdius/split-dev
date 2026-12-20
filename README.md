@@ -148,6 +148,8 @@ with `DEPO --help`.
 
 The parameters in the `config.yaml` file are documented in comments.
 
+DEPO always reads `config.yaml` from its working directory (there is no option to select another file). For vLLM/LLM generation runs, copy `configs/llm_vllm.yaml` over `config.yaml` in the working directory; it differs only in `tuningStartDelaySec: 60`, which waits for the model to load before tuning.
+
 ### DEPO multi-GPU usage and implications (NVIDIA)
 
 When using the GPU backend, DEPO accepts a single device id or a comma-separated list, for example `--gpu 0` or `--gpu 0,1`. The following behaviors apply in addition to the single-GPU case described above.
