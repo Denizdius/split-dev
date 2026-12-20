@@ -22,7 +22,7 @@
 class LinearSearchAlgorithm : public SearchAlgorithm
 {
   public:
-    unsigned operator() (
+    unsigned long operator() (
       std::shared_ptr<Device> device,
       DeviceStateAccumulator& deviceState,
       Trigger& trigger,
@@ -37,10 +37,10 @@ class LinearSearchAlgorithm : public SearchAlgorithm
       const auto [minLimitInWatts, maxLimitInWatts] = device->getMinMaxLimitInWatts();
       const auto minLimitInMictoWatts = minLimitInWatts * 1e6;
       const auto maxLimitInMictoWatts = maxLimitInWatts * 1e6;
-      int STEP = (maxLimitInMictoWatts - minLimitInMictoWatts) / 10;
+      const long long STEP = static_cast<long long>((maxLimitInMictoWatts - minLimitInMictoWatts) / 10);
 
       auto bestResultSoFar = reference;
-      int currentLimitInMicroWatts = maxLimitInMictoWatts;
+      long long currentLimitInMicroWatts = static_cast<long long>(maxLimitInMictoWatts);
       constexpr unsigned MAX_CONSECUTIVE_INFEASIBLE_RESULTS = 2;
       unsigned consecutiveInfeasibleResults = 0;
 
@@ -92,6 +92,6 @@ class LinearSearchAlgorithm : public SearchAlgorithm
         }
         updateChildStatus(childProcID, procStatus);
       }
-      return (unsigned)(bestResultSoFar.appliedPowerCapInWatts_ * 1e6);
+      return static_cast<unsigned long>(bestResultSoFar.appliedPowerCapInWatts_ * 1e6);
     }
 };

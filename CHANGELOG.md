@@ -7,6 +7,7 @@ see the versioning policy in the README.
 
 ### Added
 
+- DEPO `--clock-cap` (config `clockCap`): searches SM clock caps instead of power caps on one NVIDIA GPU, from the measured sustained clock down to `clockSearchMinPercent` (default 60%) of the max clock; `clockSearchMaxMHz` and `keepCapBandMHz` config keys.
 - Initial hardware support matrix, including implementation and test coverage notes.
 - Added a CPU-only build mode that does not require CUDA or XPU libraries.
 - DEPO multi-GPU NVIDIA support: `--gpu 0,1,...` builds a `MultiCudaDevice` that applies one shared power cap to all listed GPUs and sums their power.
@@ -33,6 +34,7 @@ see the versioning policy in the README.
 
 ### Fixed
 
+- Linear search and GSS keep their micro-unit values in 64-bit integers, so ranges above about 2147 units (MHz in clock-cap mode) no longer overflow.
 - Fixed several worker processes overwriting one `kernels_count` file: the CUPTI injection now writes `kernels_count.<pid>` per process and DEPO sums them.
 - Updated the README to refer to the actual `config.yaml` configuration file.
 - Made the `WITH_XPU` CMake option select the XPU backend only when enabled.

@@ -59,11 +59,32 @@ public:
 
     /// True when multi-GPU async mode: each subdevice can have a different power cap (e.g. DEPO --async).
     virtual bool usesIndependentSubdevicePowerCaps() const { return false; }
+
+    // Clock-cap mode (DEPO --clock-cap). Once enabled, the limit methods above work on
+    // the SM clock cap in MHz instead of the power cap in watts:
+    //   getMinMaxLimitInWatts()     -> lowest and highest SM clock (MHz), search bounds applied
+    //   getPowerLimitInWatts()      -> clock cap in force (MHz); the max clock when none is set
+    //   setPowerLimitInMicroWatts() -> caps the SM clock at value / 1e6 MHz
+    //   restoreDefaultLimits()      -> removes the clock cap
+    // so the search algorithms run unchanged. Returns false if the device cannot do it.
+    virtual bool enableClockCapMode() { return false; }
+    virtual bool isClockCapMode() const { return false; }
+    /// Current SM clock (MHz), if the device reports one.
+    virtual std::optional<unsigned> getCurrentSmClockMHz() const { return std::nullopt; }
+    /// Highest SM clock the device can run (max boost, MHz), if the device reports one.
+    virtual std::optional<unsigned> getMaxSmClockMHz() const { return std::nullopt; }
     /// Optional search range in watts. Empty means the hardware min/max.
     void setSearchBoundsInWatts(std::optional<std::pair<unsigned, unsigned>> bounds) { searchBoundsW_ = std::move(bounds); }
     /// How many test phases to accumulate at each candidate. 1 keeps the original single measurement.
     void setSearchSampleRepeats(int repeats) { searchSampleRepeats_ = repeats < 1 ? 1 : repeats; }
     int searchSampleRepeats() const { return searchSampleRepeats_; }
+    /// GSS stops once its range is this narrow (limit units: W, or MHz in clock-cap mode).
+    /// 0 keeps the original rule: 1/25 of the starting range.
+    void setSearchStopRange(double units) { searchStopRange_ = units > 0.0 ? units : 0.0; }
+    double searchStopRange() const { return searchStopRange_; }
+    /// GSS stops once its range shrinks to this % of the starting range (0 = use searchStopRange or 1/25).
+    void setSearchStopPercent(double pct) { searchStopPercent_ = (pct > 0.0 && pct < 100.0) ? pct : 0.0; }
+    double searchStopPercent() const { return searchStopPercent_; }
     std::pair<unsigned, unsigned> applySearchBounds(std::pair<unsigned, unsigned> hardware) const
     {
         if (!searchBoundsW_) return hardware;
@@ -91,4 +112,6 @@ public:
 private:
     std::optional<std::pair<unsigned, unsigned>> searchBoundsW_;
     int searchSampleRepeats_ {1};
+    double searchStopRange_ {0.0};
+    double searchStopPercent_ {0.0};
 };

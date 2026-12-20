@@ -47,7 +47,7 @@
 class PolynomialSearchAlgorithm : public SearchAlgorithm
 {
   public:
-    unsigned operator() (
+    unsigned long operator() (
       std::shared_ptr<Device> device,
       DeviceStateAccumulator& deviceState,
       Trigger& trigger,
@@ -60,15 +60,15 @@ class PolynomialSearchAlgorithm : public SearchAlgorithm
       Logger& logger) const
     {
         const auto [minLimitInWatts, maxLimitInWatts] = device->getMinMaxLimitInWatts();
-        const int minMicro = static_cast<int>(minLimitInWatts * 1e6);
-        const int maxMicro = static_cast<int>(maxLimitInWatts * 1e6);
+        const long long minMicro = static_cast<long long>(minLimitInWatts * 1e6);
+        const long long maxMicro = static_cast<long long>(maxLimitInWatts * 1e6);
         if (minMicro >= maxMicro)
         {
-            return static_cast<unsigned>(maxMicro);
+            return static_cast<unsigned long>(maxMicro);
         }
 
         std::vector<PowAndPerfResult> samples;
-        auto measure = [&](int limitMicro) {
+        auto measure = [&](long long limitMicro) {
             return measureCandidate(
                 static_cast<unsigned long>(limitMicro),
                 device,
@@ -82,7 +82,7 @@ class PolynomialSearchAlgorithm : public SearchAlgorithm
                 logger);
         };
 
-        for (const int cap : sampleCaps(minMicro, maxMicro))
+        for (const long long cap : sampleCaps(minMicro, maxMicro))
         {
             if (!procStatus) break;
             samples.push_back(measure(cap));
@@ -93,9 +93,9 @@ class PolynomialSearchAlgorithm : public SearchAlgorithm
         {
             const auto epi = fitQuadratic(samples, [](const PowAndPerfResult& r) { return r.getEnergyPerInstr(); });
             const auto ips = fitQuadratic(samples, [](const PowAndPerfResult& r) { return r.getInstrPerSecond(); });
-            const int predicted = predictBestCap(minMicro, maxMicro, epi, ips, criterion, reference);
+            const long long predicted = predictBestCap(minMicro, maxMicro, epi, ips, criterion, reference);
             std::cout << "#--------------------------------\n"
-                      << "# Polynomial search predicted cap: " << predicted / 1000 << " mW\n"
+                      << "# Polynomial search predicted cap: " << predicted / 1e6 << " (W, or MHz in clock-cap mode)\n"
                       << "#--------------------------------\n";
             auto validation = measure(predicted);
             // A validation at a cap that was already sampled is pooled with that
@@ -115,22 +115,22 @@ class PolynomialSearchAlgorithm : public SearchAlgorithm
 
         if (!(bestResult.appliedPowerCapInWatts_ > 0.0))
         {
-            return static_cast<unsigned>(maxMicro);
+            return static_cast<unsigned long>(maxMicro);
         }
-        return static_cast<unsigned>(bestResult.appliedPowerCapInWatts_ * 1e6);
+        return static_cast<unsigned long>(bestResult.appliedPowerCapInWatts_ * 1e6);
     }
 
     static constexpr int SAMPLE_COUNT = 5;
     static constexpr size_t MIN_POINTS_FOR_MODEL = 3;
 
     // SAMPLE_COUNT caps from max down to min, evenly spaced, without duplicates.
-    static std::vector<int> sampleCaps(int minMicro, int maxMicro)
+    static std::vector<long long> sampleCaps(long long minMicro, long long maxMicro)
     {
-        std::vector<int> caps;
+        std::vector<long long> caps;
         for (int i = 0; i < SAMPLE_COUNT; ++i)
         {
             const double t = static_cast<double>(i) / (SAMPLE_COUNT - 1);
-            const int cap = static_cast<int>(std::lround(maxMicro - t * (maxMicro - minMicro)));
+            const long long cap = std::llround(maxMicro - t * (maxMicro - minMicro));
             if (caps.empty() || caps.back() != cap) caps.push_back(cap);
         }
         return caps;
@@ -188,24 +188,24 @@ class PolynomialSearchAlgorithm : public SearchAlgorithm
     }
 
     // Scans the range in 1% steps and returns the cap the models rate best.
-    static int predictBestCap(int minMicro, int maxMicro,
+    static long long predictBestCap(long long minMicro, long long maxMicro,
                               const QuadraticModel& epi, const QuadraticModel& ips,
                               const OptimizationCriterion& criterion,
                               const PowAndPerfResult& reference)
     {
-        const int step = std::max(1, (maxMicro - minMicro) / 100);
+        const long long step = std::max(1LL, (maxMicro - minMicro) / 100);
         const double refIps = reference.getInstrPerSecond();
         const double refPower = reference.averageCorePowerInWatts_;
         const double k = criterion.getK();
         const double minIps = refIps * (1.0 - criterion.getMaxPerformanceLoss());
 
-        int bestCap = maxMicro;
+        long long bestCap = maxMicro;
         double bestScore = std::numeric_limits<double>::infinity();
-        int fastestCap = maxMicro;
+        long long fastestCap = maxMicro;
         double fastestIps = -std::numeric_limits<double>::infinity();
         bool anyFeasible = false;
 
-        for (int cap = minMicro; cap <= maxMicro; cap += step)
+        for (long long cap = minMicro; cap <= maxMicro; cap += step)
         {
             const double w = cap / 1e6;
             const double e = epi(w);

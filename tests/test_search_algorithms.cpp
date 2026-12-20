@@ -104,6 +104,103 @@ int main()
         CHECK(wasSet);
     }
 
+    // Clock-cap mode: the same GSS on an SM clock range in MHz. Above ~2147 MHz the
+    // micro-unit values no longer fit in an int, so this also guards against overflow.
+    {
+        auto ipsOfClock = [](double mhz) { return mhz >= 2300.0 ? MAX_IPS : MAX_IPS * mhz / 2300.0; };
+        auto powerOfClock = [](double mhz) { const double r = mhz / 2880.0; return 40.0 + 240.0 * r * r; };
+        auto dev = std::make_shared<FakeDevice>(1890, 2880, ipsOfClock, powerOfClock);
+        std::shared_ptr<Device> base = dev;
+        DeviceStateAccumulator acc(base);
+        Trigger trigger{ParamsConfig()};
+        Logger logger("gssclock");
+        OptimizationCriterion crit(TargetMetric::MIN_E_X_T);
+        int procStatus = 1;
+        const PowAndPerfResult clockRef(MAX_IPS, 1.0, 2880.0, powerOfClock(2880.0), powerOfClock(2880.0), 0.0, 0.0);
+        GoldenSectionSearchAlgorithm gss;
+        const unsigned long best = gss(base, acc, trigger, crit, clockRef, procStatus, child,
+                                       samplingMs, windowMs, logger);
+        std::printf("gss(clock): best=%lu (MHz x 1e6), calls=%zu\n", best, dev->setCalls().size());
+        CHECK(dev->setCalls().size() == 8);
+        for (auto c : dev->setCalls()) CHECK(c >= 1890000000ul && c <= 2880000000ul);
+        CHECK(best >= 1890000000ul && best <= 2880000000ul);
+        // EDP is lowest at the knee (2300 MHz); allow for timing noise in the fake counter.
+        CHECK(best >= 2100000000ul && best <= 2550000000ul);
+    }
+
+    // A 100 MHz stop range on a 990 MHz range ends after 5 rounds: 6 tests.
+    {
+        auto ipsOfClock = [](double mhz) { return mhz >= 2300.0 ? MAX_IPS : MAX_IPS * mhz / 2300.0; };
+        auto powerOfClock = [](double mhz) { const double r = mhz / 2880.0; return 40.0 + 240.0 * r * r; };
+        auto dev = std::make_shared<FakeDevice>(1890, 2880, ipsOfClock, powerOfClock);
+        dev->setSearchStopRange(100.0);
+        std::shared_ptr<Device> base = dev;
+        DeviceStateAccumulator acc(base);
+        Trigger trigger{ParamsConfig()};
+        Logger logger("gssclockstop");
+        OptimizationCriterion crit(TargetMetric::MIN_E_X_T);
+        int procStatus = 1;
+        const PowAndPerfResult clockRef(MAX_IPS, 1.0, 2880.0, powerOfClock(2880.0), powerOfClock(2880.0), 0.0, 0.0);
+        GoldenSectionSearchAlgorithm gss;
+        gss(base, acc, trigger, crit, clockRef, procStatus, child, samplingMs, windowMs, logger);
+        std::printf("gss(clock, 100 MHz stop): calls=%zu\n", dev->setCalls().size());
+        CHECK(dev->setCalls().size() == 6);
+    }
+
+    // 10% stop width gives 6 tests on every GPU regardless of its clock range.
+    {
+        auto ipsOfClock = [](double mhz) { return mhz >= 1200.0 ? MAX_IPS : MAX_IPS * mhz / 1200.0; };
+        auto powerOfClock = [](double mhz) { const double r = mhz / 1410.0; return 40.0 + 240.0 * r * r; };
+        auto devA100 = std::make_shared<FakeDevice>(846, 1410, ipsOfClock, powerOfClock);
+        devA100->setSearchStopPercent(10.0);
+        std::shared_ptr<Device> baseA100 = devA100;
+        DeviceStateAccumulator accA100(baseA100);
+        Trigger triggerA100{ParamsConfig()};
+        Logger loggerA100("gssclockpct_a100");
+        OptimizationCriterion crit(TargetMetric::MIN_E_X_T);
+        int procStatus = 1;
+        const PowAndPerfResult refA100(MAX_IPS, 1.0, 1410.0, powerOfClock(1410.0), powerOfClock(1410.0), 0.0, 0.0);
+        GoldenSectionSearchAlgorithm gss;
+        gss(baseA100, accA100, triggerA100, crit, refA100, procStatus, child, samplingMs, windowMs, loggerA100);
+        std::printf("gss(clock A100, 10%% stop): calls=%zu\n", devA100->setCalls().size());
+        CHECK(devA100->setCalls().size() == 6);
+
+        auto ips4070 = [](double mhz) { return mhz >= 2300.0 ? MAX_IPS : MAX_IPS * mhz / 2300.0; };
+        auto pwr4070 = [](double mhz) { const double r = mhz / 2895.0; return 40.0 + 240.0 * r * r; };
+        auto dev4070 = std::make_shared<FakeDevice>(1890, 2895, ips4070, pwr4070);
+        dev4070->setSearchStopPercent(10.0);
+        std::shared_ptr<Device> base4070 = dev4070;
+        DeviceStateAccumulator acc4070(base4070);
+        Trigger trigger4070{ParamsConfig()};
+        Logger logger4070("gssclockpct_4070");
+        procStatus = 1;
+        const PowAndPerfResult ref4070(MAX_IPS, 1.0, 2895.0, pwr4070(2895.0), pwr4070(2895.0), 0.0, 0.0);
+        gss(base4070, acc4070, trigger4070, crit, ref4070, procStatus, child, samplingMs, windowMs, logger4070);
+        std::printf("gss(clock 4070Ti, 10%% stop): calls=%zu\n", dev4070->setCalls().size());
+        CHECK(dev4070->setCalls().size() == 6);
+    }
+
+    // Polynomial search on a clock range (MHz): values above INT_MAX in micro units.
+    {
+        auto ipsOfClock = [](double mhz) { return mhz >= 2300.0 ? MAX_IPS : MAX_IPS * mhz / 2300.0; };
+        auto powerOfClock = [](double mhz) { const double r = mhz / 2880.0; return 40.0 + 240.0 * r * r; };
+        auto dev = std::make_shared<FakeDevice>(1890, 2880, ipsOfClock, powerOfClock);
+        std::shared_ptr<Device> base = dev;
+        DeviceStateAccumulator acc(base);
+        Trigger trigger{ParamsConfig()};
+        Logger logger("polyclock");
+        OptimizationCriterion crit(TargetMetric::MIN_E_X_T);
+        int procStatus = 1;
+        const PowAndPerfResult clockRef(MAX_IPS, 1.0, 2880.0, powerOfClock(2880.0), powerOfClock(2880.0), 0.0, 0.0);
+        PolynomialSearchAlgorithm poly;
+        const unsigned long best = poly(base, acc, trigger, crit, clockRef, procStatus, child,
+                                        samplingMs, windowMs, logger);
+        std::printf("poly(clock): best=%lu, calls=%zu\n", best, dev->setCalls().size());
+        CHECK(dev->setCalls().front() == 2880000000ul);
+        for (auto c : dev->setCalls()) CHECK(c >= 1890000000ul && c <= 2880000000ul);
+        CHECK(best >= 1890000000ul && best <= 2880000000ul);
+    }
+
     // Polynomial search: 5 evenly spaced caps (highest first) plus one validation,
     // and the 15% performance limit holds for the cap it returns.
     {
@@ -141,6 +238,26 @@ int main()
         const int lim = PolynomialSearchAlgorithm::predictBestCap(100000000, 200000000, epi, ips,
             OptimizationCriterion(TargetMetric::MIN_E_WITH_PERF_LIMIT, 0.10), ref);
         CHECK(lim >= 180000000 && lim <= 181000000);
+    }
+
+    // Termination flag stops updateChildStatus and measureCandidate immediately.
+    {
+        auto dev = std::make_shared<FakeDevice>(100, 250, ipsOfCap, powerOfCap);
+        std::shared_ptr<Device> base = dev;
+        DeviceStateAccumulator acc(base);
+        Trigger trigger{ParamsConfig()};
+        Logger logger("term");
+        int procStatus = 1;
+        requestTermination();
+        updateChildStatus(child, procStatus);
+        CHECK(procStatus == 0);
+        procStatus = 1;
+        SearchAlgorithm::measureCandidate(200000000ul, base, acc, trigger, reference,
+                                          procStatus, child, samplingMs, windowMs, logger);
+        CHECK(procStatus == 0);
+        CHECK(dev->setCalls().empty());
+        resetTerminationRequested();
+        CHECK(!isTerminationRequested());
     }
 
     kill(child, SIGKILL);

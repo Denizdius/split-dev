@@ -61,6 +61,11 @@ void ParamsConfig::printConfigExplained()
     if (searchMinPowerW_ > 0 || searchMaxPowerW_ > 0)
         std::cout << "\tSearch range limited to " << searchMinPowerW_ << "-" << searchMaxPowerW_
                   << " W (0 = hardware limit), clipped to what the device supports.\n";
+    if (clockCap_)
+        std::cout << "\tClock-cap mode: searches SM clock caps from the sustained clock down to "
+                  << clockSearchMinPercent_ << "% of the max clock"
+                  << (clockSearchMaxMHz_ > 0 ? " (top fixed at " + std::to_string(clockSearchMaxMHz_) + " MHz)" : std::string())
+                  << ".\n";
     std::cout << "\t--persistent-kernel waits at most "
             << persistentKernelMaxWaitSec_ << " seconds for kernel activity (0 = forever).\n";
     std::cout << "\tImmediate-mode power-rise trigger: "
@@ -119,6 +124,30 @@ void ParamsConfig::loadConfig()
     if (config["searchMaxPowerW"])
     {
         searchMaxPowerW_ = config["searchMaxPowerW"].as<int>();
+    }
+    if (config["clockCap"])
+    {
+        clockCap_ = config["clockCap"].as<int>();
+    }
+    if (config["clockSearchMinPercent"])
+    {
+        clockSearchMinPercent_ = config["clockSearchMinPercent"].as<int>();
+    }
+    if (config["clockSearchMaxMHz"])
+    {
+        clockSearchMaxMHz_ = config["clockSearchMaxMHz"].as<int>();
+    }
+    if (config["clockSearchStopMHz"])
+    {
+        clockSearchStopMHz_ = config["clockSearchStopMHz"].as<int>();
+    }
+    if (config["clockSearchStopPercent"])
+    {
+        clockSearchStopPercent_ = config["clockSearchStopPercent"].as<double>();
+    }
+    if (config["keepCapBandMHz"])
+    {
+        keepCapBandMHz_ = config["keepCapBandMHz"].as<int>();
     }
     if (config["tuningStartTriggerMaxWaitSec"])
     {

@@ -26,7 +26,7 @@
 class SearchAlgorithm
 {
   public:
-    virtual unsigned operator() (
+    virtual unsigned long operator() (
       std::shared_ptr<Device>,
       DeviceStateAccumulator&,
       Trigger&,
@@ -82,6 +82,11 @@ class SearchAlgorithm
       int tuningTimeWindowInMilliSeconds,
       Logger& logger)
     {
+      if (isTerminationRequested())
+      {
+        procStatus = 0;
+        return PowAndPerfResult();
+      }
       device->setPowerLimitInMicroWatts(limitInMicroWatts);
       const int repeats = device->searchSampleRepeats() < 1 ? 1 : device->searchSampleRepeats();
       PowAndPerfResult accumulated;

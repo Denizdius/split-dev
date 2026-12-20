@@ -2,6 +2,7 @@
 #include <limits>
 #include "check.hpp"
 #include "optimization_criterion.hpp"
+#include "devices/kernel_counter.hpp"
 
 // instr/s = instr / sec, energy/instr = energy / instr
 static PowAndPerfResult make(double instr, double sec, double energy)
@@ -100,6 +101,20 @@ int main()
         // slower low-power candidate is no longer better.
         OptimizationCriterion c1(TargetMetric::MIN_M_PLUS, 0.03, 1.0);
         CHECK(!c1.isBetter(ref, good, ref));
+    }
+
+    // Tokens-mode decode-only reference: counter source toggle and active-slice accumulation.
+    {
+        CHECK(depoPerfCounterSource() == DepoPerfCounterSource::KERNELS);
+        depoPerfCounterSource() = DepoPerfCounterSource::TOKENS;
+        CHECK(depoPerfCounterSource() == DepoPerfCounterSource::TOKENS);
+        depoPerfCounterSource() = DepoPerfCounterSource::KERNELS;
+
+        // Accumulating only active (non-zero token) slices keeps exact decode tok/s.
+        PowAndPerfResult decodeRef = make(500.0, 1.0, 100.0);
+        decodeRef += make(600.0, 1.0, 120.0);
+        CHECK(std::abs(decodeRef.getInstrPerSecond() - 550.0) < 1e-9);
+        CHECK(std::abs(decodeRef.energyInJoules_ - 220.0) < 1e-9);
     }
 
     return TEST_RESULT();
