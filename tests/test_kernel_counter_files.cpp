@@ -30,7 +30,21 @@ int main()
     CHECK(sumDepoPerGpuKernelCountFiles("0000-b3-00") == 4ULL);
     CHECK(sumDepoPerGpuKernelCountFiles("0000-ff-00") == 0ULL);
 
+    // Token counter files (vLLM token counter) are read only in tokens mode.
+    writeFile("tokens_count.1", "300");
+    writeFile("tokens_count.2", "200");
+    writeFile("tokens_count.2.tmp", "9999");
+    CHECK(sumDepoTokenCountFiles() == 500ULL);
+    CHECK(sumDepoKernelCountFiles() == 15ULL);
+    CHECK(sumDepoPerfCounterFiles() == 15ULL);
+    depoPerfCounterSource() = DepoPerfCounterSource::GRAPHS;
+    CHECK(sumDepoPerfCounterFiles() == 15ULL);
+    depoPerfCounterSource() = DepoPerfCounterSource::TOKENS;
+    CHECK(sumDepoPerfCounterFiles() == 500ULL);
+    depoPerfCounterSource() = DepoPerfCounterSource::KERNELS;
+
     clearDepoKernelCounterFiles();
+    CHECK(sumDepoTokenCountFiles() == 0ULL);
     CHECK(sumDepoKernelCountFiles() == 0ULL);
     CHECK(sumDepoPerGpuKernelCountFiles("0000-65-00") == 0ULL);
 

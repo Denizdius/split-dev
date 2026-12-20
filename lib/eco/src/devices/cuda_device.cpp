@@ -225,7 +225,7 @@ void CudaDevice::initDeviceHandles()
 
 unsigned long long int CudaDevice::getPerfCounter() const
 {
-    return sumDepoKernelCountFiles();
+    return sumDepoPerfCounterFiles();
 }
 
 void CudaDevice::restoreDefaultLimits()

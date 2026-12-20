@@ -22,3 +22,4 @@ minibenchmarks/openmp/integrate
 kernels_count
 kernels_count.*
 kernels_gpu_*
+__pycache__/
