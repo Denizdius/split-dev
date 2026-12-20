@@ -456,6 +456,180 @@ DeviceOrdinalForContext(CUcontext ctx)
     return dev;
 }
 
+// ---------------------------------------------------------------------------
+// CUDA Graph counting (only when INJECTION_COUNT_GRAPHS=1; otherwise no graph
+// callback is even enabled, so the default kernel count costs nothing extra).
+// A graph replay is one cuGraphLaunch call, and the kernels inside it never go
+// through cuLaunchKernel. So at instantiation we count the graph's kernel nodes
+// (child graphs included) once, and each cuGraphLaunch adds that number.
+// Kernels launched during stream capture are still counted by the launch hook
+// above; that happens once at start-up (vLLM captures before generation).
+// ---------------------------------------------------------------------------
+static bool countGraphs = false;
+static mutex graphMutex;
+static unordered_map<CUgraphExec, unsigned long long> graphKernelNodes; // guarded by graphMutex
+static std::atomic<unsigned long long> graphLaunches(0);
+static std::atomic<unsigned long long> graphKernelsCounted(0);
+
+// Layouts follow CUPTI's generated_cuda_meta.h (not included: it needs internal CUDA defines).
+// The instantiate variants (v1, _v2, WithFlags, WithParams[_ptsz]) all start with these two
+// members; the exec-update variants with (hGraphExec, hGraph); the launch variants with (hGraphExec, hStream).
+struct GraphInstantiateParamsPrefix
+{
+    CUgraphExec *phGraphExec;
+    CUgraph      hGraph;
+};
+struct GraphExecParamsPrefix
+{
+    CUgraphExec hGraphExec;
+    CUgraph     hGraph;
+};
+struct GraphLaunchParamsPrefix
+{
+    CUgraphExec hGraphExec;
+    CUstream    hStream;
+};
+
+static unsigned long long
+CountKernelNodes(CUgraph graph, int depth)
+{
+    if (graph == NULL || depth > 8)
+    {
+        return 0ULL;
+    }
+    size_t numNodes = 0;
+    if (cuGraphGetNodes(graph, NULL, &numNodes) != CUDA_SUCCESS || numNodes == 0)
+    {
+        return 0ULL;
+    }
+    vector<CUgraphNode> nodes(numNodes);
+    if (cuGraphGetNodes(graph, nodes.data(), &numNodes) != CUDA_SUCCESS)
+    {
+        return 0ULL;
+    }
+    unsigned long long kernels = 0ULL;
+    for (size_t i = 0; i < numNodes; ++i)
+    {
+        CUgraphNodeType type;
+        if (cuGraphNodeGetType(nodes[i], &type) != CUDA_SUCCESS)
+        {
+            continue;
+        }
+        if (type == CU_GRAPH_NODE_TYPE_KERNEL)
+        {
+            ++kernels;
+        }
+        else if (type == CU_GRAPH_NODE_TYPE_GRAPH)
+        {
+            CUgraph child = NULL;
+            if (cuGraphChildGraphNodeGetGraph(nodes[i], &child) == CUDA_SUCCESS)
+            {
+                kernels += CountKernelNodes(child, depth + 1);
+            }
+        }
+    }
+    return kernels;
+}
+
+static bool
+DriverCallSucceeded(CUpti_CallbackData const *pData)
+{
+    return pData->functionReturnValue == NULL
+        || *static_cast<CUresult const *>(pData->functionReturnValue) == CUDA_SUCCESS;
+}
+
+static void
+HandleGraphCallback(CUpti_CallbackId callbackId, CUpti_CallbackData const *pData)
+{
+    switch (callbackId)
+    {
+        case CUPTI_DRIVER_TRACE_CBID_cuGraphInstantiate:
+        case CUPTI_DRIVER_TRACE_CBID_cuGraphInstantiate_v2:
+        case CUPTI_DRIVER_TRACE_CBID_cuGraphInstantiateWithFlags:
+        case CUPTI_DRIVER_TRACE_CBID_cuGraphInstantiateWithParams:
+        case CUPTI_DRIVER_TRACE_CBID_cuGraphInstantiateWithParams_ptsz:
+        {
+            if (pData->callbackSite != CUPTI_API_EXIT || !DriverCallSucceeded(pData))
+            {
+                return;
+            }
+            const GraphInstantiateParamsPrefix *p = static_cast<const GraphInstantiateParamsPrefix *>(pData->functionParams);
+            if (p == NULL || p->phGraphExec == NULL)
+            {
+                return;
+            }
+            const unsigned long long n = CountKernelNodes(p->hGraph, 0);
+            std::lock_guard<mutex> lock(graphMutex);
+            graphKernelNodes[*p->phGraphExec] = n;
+            return;
+        }
+        case CUPTI_DRIVER_TRACE_CBID_cuGraphExecUpdate:
+        case CUPTI_DRIVER_TRACE_CBID_cuGraphExecUpdate_v2:
+        {
+            if (pData->callbackSite != CUPTI_API_EXIT || !DriverCallSucceeded(pData))
+            {
+                return;
+            }
+            const GraphExecParamsPrefix *p = static_cast<const GraphExecParamsPrefix *>(pData->functionParams);
+            if (p == NULL)
+            {
+                return;
+            }
+            const unsigned long long n = CountKernelNodes(p->hGraph, 0);
+            std::lock_guard<mutex> lock(graphMutex);
+            graphKernelNodes[p->hGraphExec] = n;
+            return;
+        }
+        case CUPTI_DRIVER_TRACE_CBID_cuGraphExecDestroy:
+        {
+            if (pData->callbackSite != CUPTI_API_ENTER)
+            {
+                return;
+            }
+            const GraphExecParamsPrefix *p = static_cast<const GraphExecParamsPrefix *>(pData->functionParams);
+            if (p == NULL)
+            {
+                return;
+            }
+            std::lock_guard<mutex> lock(graphMutex);
+            graphKernelNodes.erase(p->hGraphExec);
+            return;
+        }
+        case CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch:
+        case CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch_ptsz:
+        {
+            if (pData->callbackSite != CUPTI_API_ENTER)
+            {
+                return;
+            }
+            const GraphLaunchParamsPrefix *p = static_cast<const GraphLaunchParamsPrefix *>(pData->functionParams);
+            // An unknown exec (e.g. instantiated before the injection loaded) counts as one launch.
+            unsigned long long n = 1ULL;
+            if (p != NULL)
+            {
+                std::lock_guard<mutex> lock(graphMutex);
+                auto it = graphKernelNodes.find(p->hGraphExec);
+                if (it != graphKernelNodes.end() && it->second > 0ULL)
+                {
+                    n = it->second;
+                }
+            }
+            graphLaunches.fetch_add(1, std::memory_order_relaxed);
+            graphKernelsCounted.fetch_add(n, std::memory_order_relaxed);
+            const unsigned long long total = globalCounter.fetch_add(n, std::memory_order_relaxed) + n;
+            const int dev = DeviceOrdinalForContext(pData->context);
+            if (dev >= 0 && dev < kMaxDevices)
+            {
+                perDeviceCounts[dev].fetch_add(n, std::memory_order_relaxed);
+            }
+            MaybeFlush(total);
+            return;
+        }
+        default:
+            return;
+    }
+}
+
 // Clean up at end of execution
 static void
 EndExecution()
@@ -479,6 +653,11 @@ EndExecution()
         FlushCounterFiles();
     }
     cout << "[DEBUG] total kernels counted: " << globalCounter.load() << "." << std::endl;
+    if (countGraphs)
+    {
+        cout << "[DEBUG] CUDA Graph launches: " << graphLaunches.load() << ", kernels counted from graphs: "
+             << graphKernelsCounted.load() << "." << std::endl;
+    }
 }
 
 // Callback handler
@@ -494,6 +673,12 @@ ProfilerCallbackHandler(
     CUptiResult res;
     if (domain == CUPTI_CB_DOMAIN_DRIVER_API)
     {
+        if (countGraphs
+            && callbackId != CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel
+            && callbackId != CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel_ptsz)
+        {
+            HandleGraphCallback(callbackId, static_cast<CUpti_CallbackData const *>(pCallbackData));
+        }
         // For a driver call to launch a kernel (count on entry only):
         if (callbackId == CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel
             || callbackId == CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel_ptsz
@@ -651,6 +836,26 @@ RegisterCallbacks()
     CUPTI_API_CALL(cuptiEnableCallback(1, subscriber, CUPTI_CB_DOMAIN_DRIVER_API, CUPTI_DRIVER_TRACE_CBID_cuLaunchKernelEx_ptsz));
     CUPTI_API_CALL(cuptiEnableCallback(1, subscriber, CUPTI_CB_DOMAIN_DRIVER_API, CUPTI_DRIVER_TRACE_CBID_cuLaunchCooperativeKernel));
     CUPTI_API_CALL(cuptiEnableCallback(1, subscriber, CUPTI_CB_DOMAIN_DRIVER_API, CUPTI_DRIVER_TRACE_CBID_cuLaunchCooperativeKernel_ptsz));
+    if (countGraphs)
+    {
+        const CUpti_CallbackId graphCbids[] = {
+            CUPTI_DRIVER_TRACE_CBID_cuGraphInstantiate,
+            CUPTI_DRIVER_TRACE_CBID_cuGraphInstantiate_v2,
+            CUPTI_DRIVER_TRACE_CBID_cuGraphInstantiateWithFlags,
+            CUPTI_DRIVER_TRACE_CBID_cuGraphInstantiateWithParams,
+            CUPTI_DRIVER_TRACE_CBID_cuGraphInstantiateWithParams_ptsz,
+            CUPTI_DRIVER_TRACE_CBID_cuGraphExecUpdate,
+            CUPTI_DRIVER_TRACE_CBID_cuGraphExecUpdate_v2,
+            CUPTI_DRIVER_TRACE_CBID_cuGraphExecDestroy,
+            CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch,
+            CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch_ptsz,
+        };
+        for (CUpti_CallbackId cbid : graphCbids)
+        {
+            CUPTI_API_CALL(cuptiEnableCallback(1, subscriber, CUPTI_CB_DOMAIN_DRIVER_API, cbid));
+        }
+        cout << "libinjection: counting kernel nodes of CUDA Graph launches (INJECTION_COUNT_GRAPHS=1)" << endl;
+    }
     // Resource callback domain is needed for context creation callbacks
     CUPTI_API_CALL(cuptiEnableCallback(1, subscriber, CUPTI_CB_DOMAIN_RESOURCE, CUPTI_CBID_RESOURCE_CONTEXT_CREATED));
 
@@ -670,6 +875,10 @@ InitializeInjection()
         injectionInitialized = true;
 
         ReadFlushConfig();
+        {
+            const char *g = getenv("INJECTION_COUNT_GRAPHS");
+            countGraphs = (g != NULL && atoi(g) != 0);
+        }
         lastFlushNs.store(NowNs(), std::memory_order_relaxed);
 
         // Read in optional list of metrics to gather

@@ -315,11 +315,13 @@ unsigned long long int MultiCudaDevice::getPerfCounter() const
   // During a per-GPU search session only the focused GPU's launches count. Switching between this and the
   // total changes the counter value; DeviceStateAccumulator treats a counter drop as a new baseline (delta 0
   // for that sample), so changing the source between sessions is safe.
-  if (inPerGpuSearchSession_ && searchFocusIndex_ < busKeys_.size() && !busKeys_[searchFocusIndex_].empty())
+  // Tokens have no per-GPU split, so per-GPU sessions score on the total token rate.
+  if (depoPerfCounterSource() != DepoPerfCounterSource::TOKENS
+      && inPerGpuSearchSession_ && searchFocusIndex_ < busKeys_.size() && !busKeys_[searchFocusIndex_].empty())
   {
     return sumDepoPerGpuKernelCountFiles(busKeys_[searchFocusIndex_]);
   }
-  return sumDepoKernelCountFiles();
+  return sumDepoPerfCounterFiles();
 }
 
 void MultiCudaDevice::restoreDefaultLimits()

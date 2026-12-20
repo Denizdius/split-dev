@@ -135,3 +135,8 @@ add_test(NAME test_counter_drop COMMAND test_counter_drop)
 add_executable(test_kernel_counter_files tests/test_kernel_counter_files.cpp)
 target_include_directories(test_kernel_counter_files PRIVATE ${CMAKE_SOURCE_DIR}/lib/eco/include)
 add_test(NAME test_kernel_counter_files COMMAND test_kernel_counter_files)
+
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME test_token_counter COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_token_counter.py)
+endif()

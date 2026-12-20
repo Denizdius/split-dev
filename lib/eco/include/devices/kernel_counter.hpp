@@ -25,8 +25,34 @@
 // Kernel counter files written by the CUPTI injection library (flushed periodically, atomically via rename):
 //   kernels_count.<pid>                  total launches of that process
 //   kernels_gpu_<domain-bus-dev>.<pid>   launches on one GPU, keyed by lowercase-hex PCI bus ID (e.g. kernels_gpu_0000-65-00.1234)
+//   tokens_count.<pid>                   generated tokens of that process, written by the vLLM token counter
+//                                        (profiling_injection/token_counter) when DEPO runs with --perf-counter tokens
 // Each process writes its own files so workers cannot overwrite each other.
 // DEPO sums those files. A missing directory or a half-written file contributes nothing; *.tmp files are ignored.
+
+/// What DEPO uses as its "instructions" (work) counter on NVIDIA GPUs.
+enum class DepoPerfCounterSource
+{
+    KERNELS, ///< kernel launches seen by the CUPTI injection (cuLaunchKernel*, not CUDA Graph replays)
+    GRAPHS,  ///< as KERNELS, plus the kernel nodes of every CUDA Graph launch (INJECTION_COUNT_GRAPHS=1)
+    TOKENS,  ///< generated tokens reported by the vLLM front end; no CUPTI injection
+};
+
+inline DepoPerfCounterSource& depoPerfCounterSource()
+{
+    static DepoPerfCounterSource source = DepoPerfCounterSource::KERNELS;
+    return source;
+}
+
+inline const char* depoPerfCounterSourceName(DepoPerfCounterSource s)
+{
+    switch (s)
+    {
+        case DepoPerfCounterSource::GRAPHS: return "graphs";
+        case DepoPerfCounterSource::TOKENS: return "tokens";
+        default: return "kernels";
+    }
+}
 
 inline bool hasDepoKernelCounterPrefix(const std::string& name, const std::string& prefix)
 {
@@ -43,7 +69,8 @@ inline bool isDepoKernelCounterFile(const std::string& name)
     {
         return true; // stale temporary files are removed on clear as well
     }
-    return name == "kernels_count" || name.rfind("kernels_count.", 0) == 0 || name.rfind("kernels_gpu_", 0) == 0;
+    return name == "kernels_count" || name.rfind("kernels_count.", 0) == 0 || name.rfind("kernels_gpu_", 0) == 0
+        || name.rfind("tokens_count.", 0) == 0;
 }
 
 /// Sum the first-line values of all regular files in the cwd whose name matches \p prefix(.<pid>).
@@ -101,6 +128,18 @@ inline unsigned long long sumDepoKernelCountFilesWithPrefix(const std::string& p
 inline unsigned long long sumDepoKernelCountFiles()
 {
     return sumDepoKernelCountFilesWithPrefix("kernels_count");
+}
+
+inline unsigned long long sumDepoTokenCountFiles()
+{
+    return sumDepoKernelCountFilesWithPrefix("tokens_count");
+}
+
+/// Work counter for the configured source (kernels and graphs share the kernels_count files).
+inline unsigned long long sumDepoPerfCounterFiles()
+{
+    return depoPerfCounterSource() == DepoPerfCounterSource::TOKENS ? sumDepoTokenCountFiles()
+                                                                     : sumDepoKernelCountFiles();
 }
 
 /// \p busKey is the PCI bus ID in file-name form, e.g. "0000-65-00".
