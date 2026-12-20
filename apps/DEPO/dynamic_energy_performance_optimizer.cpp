@@ -15,8 +15,10 @@
 */
 
 #include "eco.hpp"
+#ifdef WITH_CUDA
 #include "devices/cuda_device.hpp"
 #include "devices/multi_cuda_device.hpp"
+#endif
 #include "devices/intel_device.hpp"
 
 #include "data_structures/results_container.hpp"
@@ -195,13 +197,16 @@ int main (int argc, char *argv[])
         ("edp", "use Energy Delay Product metric")
         ("eds", "use Energy SumDelay  metric")
         ("no-tuning", "run app only checking the power and energy consumption")
-        ("gpu", po::value<std::string>(), "use GPU backend; accept single ID (e.g., 0) or comma-separated list (e.g., 0,1,2)")
-        ("async", "multi-GPU only: same Linear/GSS as single-GPU, once per GPU (other GPUs fixed); CUPTI counts all targets; caps may differ. Not /tmp/trigger_file async tuning")
         ("persistent-kernel", "start tuning only after kernel activity stays present for about 2 seconds")
         ("log", "print one line per GPU search and at the start of each execution phase")
         ("keep-cap", "keep power caps after the execution phase and search the next period around them")
-        ("pair-check", "async only: before the execution phase, keep both GPUs at the lower cap when that scores better")
     ;
+#ifdef WITH_CUDA
+    desc.add_options()
+        ("gpu", po::value<std::string>(), "use GPU backend; accept single ID (e.g., 0) or comma-separated list (e.g., 0,1,2)")
+        ("async", "multi-GPU only: same Linear/GSS as single-GPU, once per GPU (other GPUs fixed); CUPTI counts all targets; caps may differ. Not /tmp/trigger_file async tuning")
+        ("pair-check", "async only: before the execution phase, keep both GPUs at the lower cap when that scores better");
+#endif
     po::variables_map optionsMap;
     po::store(po::parse_command_line(argc, argv, desc), optionsMap);
     po::notify(optionsMap);
@@ -214,16 +219,21 @@ int main (int argc, char *argv[])
     }
     // read metric and search algorithm
     std::tie(metric, search) = parseArgs(optionsMap);
-    std::optional<std::vector<int>> gpuIDs = checkIfDeviceTypeIsGPU(optionsMap);
-    const bool wantAsyncMultiGpu = optionsMap.count("async") > 0;
+    std::optional<std::vector<int>> gpuIDs;
+    bool wantAsyncMultiGpu = false;
+#ifdef WITH_CUDA
+    gpuIDs = checkIfDeviceTypeIsGPU(optionsMap);
+    wantAsyncMultiGpu = optionsMap.count("async") > 0;
     if (wantAsyncMultiGpu && gpuIDs.has_value() && gpuIDs->size() == 1)
     {
         std::cerr << "[DEPO] Warning: --async applies only with multiple GPUs (--gpu 0,1,...); ignoring --async.\n";
     }
+#endif
     cleanArgv(argc, argv);
 
 
     std::shared_ptr<Device> device;
+#ifdef WITH_CUDA
     if (gpuIDs.has_value())
     {
         if (gpuIDs->size() > 1)
@@ -273,6 +283,9 @@ int main (int argc, char *argv[])
     {
         device = std::make_shared<IntelDevice>();
     }
+#else
+    device = std::make_shared<IntelDevice>();
+#endif
 
     std::unique_ptr<Eco> eco = std::make_unique<Eco>(device);
     if (optionsMap.count("persistent-kernel"))
@@ -342,6 +355,7 @@ int main (int argc, char *argv[])
     eco->logToResultFile(ssout);
     eco->plotPowerLog(result, applicationCommand.str(), printPowerLogWithDynamicMetrics);
 
+#ifdef WITH_CUDA
     if (gpuIDs.has_value())
     {
         unsetenv("INJECTION_KERNEL_COUNT");
@@ -349,6 +363,7 @@ int main (int argc, char *argv[])
         unsetenv("DEPO_ASYNC_MULTI_GPU");
         unsetenv("DEPO_TARGET_GPU_IDS");
     }
+#endif
 
 	return 0;
 }

@@ -13,17 +13,13 @@ set(SOURCES
 )
 
 
-if(DEFINED WITH_XPU)
-  set(SOURCES
-         ${SOURCES}
-        src/devices/xpu_device.cpp
-               )
-else()
-  set(SOURCES
-         ${SOURCES}
-        src/devices/cuda_device.cpp
-        src/devices/multi_cuda_device.cpp
-               )
+if(WITH_XPU)
+  list(APPEND SOURCES src/devices/xpu_device.cpp)
+elseif(WITH_CUDA)
+  list(APPEND SOURCES
+    src/devices/cuda_device.cpp
+    src/devices/multi_cuda_device.cpp
+  )
 endif()
 
 add_library(eco
@@ -31,3 +27,7 @@ add_library(eco
 )
 
 target_include_directories(eco PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+
+if(WITH_CUDA)
+  target_link_libraries(eco PUBLIC CUDA::cuda_driver CUDA::nvml)
+endif()

@@ -22,7 +22,6 @@
 #include <sstream>
 #include "eco.hpp"
 #include "devices/abstract_device.hpp"
-#include "devices/multi_cuda_device.hpp"
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <cerrno>
@@ -523,7 +522,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                     logger_.logPowerLogLine(devStateGlobal_, referenceRun);
                     if (device_->usesIndependentSubdevicePowerCaps())
                     {
-                        auto* m = dynamic_cast<MultiCudaDevice*>(device_.get());
+                        Device* m = device_.get();
                         device_->setSearchBoundsInWatts(std::nullopt);
                         const auto hw = device_->getMinMaxLimitInWatts();
                         const unsigned long maxU = static_cast<unsigned long>(hw.second) * 1000000UL;
@@ -819,33 +818,71 @@ void Eco::plotPowerLog(std::optional<FinalPowerAndPerfResult> results, std::stri
 void Eco::staticEnergyProfiler(char* const* argv, int argc)
 {
     std::vector<FinalPowerAndPerfResult> resultsVec;
-    const auto&& warmup = runAppWithSampling(argv);
+
+    int testId = 0;
+    constexpr int cooldownBetweenTestsInSec = 5;
+
+    auto cooldownBetweenTests = [&] {
+        logger_.clearCurrentTestId();
+        // std::this_thread::sleep_for(std::chrono::seconds(cooldownBetweenTestsInSec));
+        checkPowerAndPerformance(cooldownBetweenTestsInSec * 1e6);
+    };
+
+    auto runAppWithTestId = [&](int currentTestId) {
+        logger_.setCurrentTestId(currentTestId);
+        auto result = runAppWithSampling(argv);
+        logger_.clearCurrentTestId();
+        return result;
+    };
+
+    const auto warmupTestId = ++testId;
+    const auto warmup = runAppWithTestId(warmupTestId);
+    cooldownBetweenTests();
+
     std::stringstream stream;
     stream << "# examined application: ";
     for (int i=1; i<argc; i++) {
         stream << argv[i] << " ";
     }
     stream << "\n";
-    stream << "# P_cap\tE\tP_av\ttime\tEDP\tdE\tdt\t%dE\t%dt\tP/(cycl/s)\n";
-    stream << "# [W]\t[J]\t[W]\t[s]\t[Js]\t[J]\t[s]\t[%J]\t[%s][(cycl)/J]\t[(cycl/s)^2/W)]\n";
+    stream << "# P_cap\tE\tP_av\ttime\tEDP\tdE\tdt\t%dE\t%dt\tP/(cycl/s)\ttest_id\n";
+    stream << "# [W]\t[J]\t[W]\t[s]\t[Js]\t[J]\t[s]\t[%J]\t[%s][(cycl)/J]\t[(cycl/s)^2/W)]\t[-]\n";
 
-    stream << "# " << std::fixed << std::setprecision(3) << warmup << "\n";
+    stream << "# " << std::fixed << std::setprecision(3) << warmup << "\t" << warmupTestId << "\n";
     stream << "# warmup done #\n";
 
     FinalPowerAndPerfResult reference;
     for(auto i = 0; i < cfg_.numIterations_; i++)
     {
-        auto tmp = runAppWithSampling(argv);
+        const auto currentTestId = ++testId;
+        auto tmp = runAppWithTestId(currentTestId);
+        cooldownBetweenTests();
+
         reference += tmp;
-        stream << "# " << std::fixed << std::setprecision(3) << tmp << "\n";
+        stream << "# " << std::fixed << std::setprecision(3) << tmp << "\t" << currentTestId << "\n";
     }
     reference /= cfg_.numIterations_;
     resultsVec.push_back(reference);
-    stream << reference << "\n";
+    stream << reference << "\t\n";
+
     auto powerLimitsVec = prepareListOfPowerCapsInMicroWatts();
     for (auto& currentLimit : powerLimitsVec) {
         device_->setPowerLimitInMicroWatts(currentLimit);
-        auto avResult = multipleAppRunAndPowerSample(argv, cfg_.numIterations_, stream);
+
+        FinalPowerAndPerfResult avResult;
+        for (auto i = 0; i < cfg_.numIterations_; i++)
+        {
+            const auto currentTestId = ++testId;
+            auto tmp = runAppWithTestId(currentTestId);
+            cooldownBetweenTests();
+
+            avResult += tmp;
+            stream << "# " << std::fixed << std::setprecision(3) << tmp << "\t" << currentTestId << "\n";
+        }
+
+        std::cout << FLUSH_AND_RETURN;
+        avResult /= cfg_.numIterations_;
+
         auto k = getK();
         auto mPlus = EnergyTimeResult(avResult.energy,
                                         avResult.time_.totalTime_,
@@ -867,7 +904,7 @@ void Eco::staticEnergyProfiler(char* const* argv, int argc)
                                  100 * (avResult.energy - reference.energy) / reference.energy,
                                  100 * (timeDelta) / reference.time_.totalTime_,
                                  mPlus);
-        stream << resultsVec.back() << "\t" << mPlusDynamic << "\n";
+        stream << resultsVec.back() << "\t" << mPlusDynamic << "\t\n";
         if (resultsVec.back().relativeDeltaT > (double)cfg_.perfDropStopCondition_) {
             break;
         }

@@ -64,11 +64,21 @@ public:
         {
             metric_collector_->DisableCollection();
         }
+        try
+        {
+            this->restoreDefaultLimits();
+        }
+        catch (const std::exception& e)
+        {
+            LOG_ERROR("Failed to restore default limits: {}", e.what());
+        }
     }
 
     double getPowerLimitInWatts() const override;
     double getPowerLimitSustained() const;
     double getPowerLimitPeak() const;
+    double getDefaultPowerLimitInWatts() const { return defaultPowerLimitInWatts_; }
+    double getDefaultPowerLimitInAmperes() const { return defaultPowerLimitInAmperes_; }
 
     void        setPowerLimitInMicroWatts(unsigned long limitInMicroW) override;
     std::string getName() const override;
@@ -82,16 +92,17 @@ public:
     std::string                   getDeviceTypeString() const override;
 
 private:
-    void                                    initL0();
-    zes_driver_handle_t                     initL0Driver();
-    zes_device_handle_t                     getL0Device(zes_driver_handle_t& driver, int devID);
-    zes_device_properties_t                 getDeviceProperties(zes_device_handle_t& device);
-    zes_power_domain_t                      getPowerDomainProperties(zes_pwr_handle_t& domain);
-    void                                    getPowerDomain(zes_device_handle_t& device);
-    std::vector<zes_power_limit_ext_desc_t> getLimits() const;
-    zes_power_energy_counter_t              sampleEnergyCounter();
-    std::tuple<unsigned, unsigned>          calculateMinMaxLimitsinWatts();
-    double                                  getInnerPowerLimit(bool useAmperes) const;
+    void                                          initL0();
+    zes_driver_handle_t                           initL0Driver();
+    zes_device_handle_t                           getL0Device(zes_driver_handle_t& driver, int devID);
+    zes_device_properties_t                       getDeviceProperties(zes_device_handle_t& device);
+    zes_power_domain_t                            getPowerDomainProperties(zes_pwr_handle_t& domain);
+    void                                          getPowerDomain(zes_device_handle_t& device);
+    std::optional<std::tuple<unsigned, unsigned>> getDefaultLimits();
+    std::vector<zes_power_limit_ext_desc_t>       getLimits() const;
+    zes_power_energy_counter_t                    sampleEnergyCounter();
+    std::tuple<unsigned, unsigned>                calculateMinMaxLimitsinWatts();
+    double                                        getInnerPowerLimit(bool useAmperes) const;
 
     zes_device_handle_t     device;
     zes_device_properties_t device_properties;

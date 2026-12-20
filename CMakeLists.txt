@@ -1,18 +1,19 @@
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.17)
 
-project(phd CXX)
+project(SPLiT VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 
-
-# We assume that platform can have either XPU or GPU , but not both
-# Hence users can build split with CUDA or with Level Zero but not both at the same time
+option(WITH_XPU "Build with Intel XPU support" OFF)
 if(WITH_XPU)
-       add_definitions(-DWITH_XPU)
+    set(_WITH_CUDA_DEFAULT OFF)
 else()
-      include_directories(/usr/local/cuda/include)
-
+    set(_WITH_CUDA_DEFAULT ON)
 endif()
+option(WITH_CUDA "Build with NVIDIA CUDA GPU support" ${_WITH_CUDA_DEFAULT})
 
+if(WITH_CUDA AND WITH_XPU)
+    message(FATAL_ERROR "WITH_CUDA and WITH_XPU cannot both be enabled")
+endif()
 
 include(CMakeLists.txt.in)
 find_package(yaml-cpp REQUIRED)
@@ -21,7 +22,25 @@ if(NOT TARGET spdlog)
     find_package(spdlog REQUIRED)
 endif()
 
+if(WITH_XPU)
+    find_library(LIBZE_LOADER_LIBRARY NAMES ze_loader PATHS ${LIBZE_LOADER_PATH})
+    if(NOT LIBZE_LOADER_LIBRARY)
+        message(FATAL_ERROR "Level Zero loader (ze_loader) was not found. Set LIBZE_LOADER_PATH if it is installed in a custom location.")
+    endif()
+elseif(WITH_CUDA)
+    find_package(CUDAToolkit REQUIRED)
+    if(NOT TARGET CUDA::cuda_driver OR NOT TARGET CUDA::nvml)
+        message(FATAL_ERROR "CUDA driver and NVML development files were not found. Install the NVIDIA driver development package or disable WITH_CUDA.")
+    endif()
+endif()
+
 add_subdirectory(lib/eco)
+
+if(WITH_XPU)
+    target_compile_definitions(eco PUBLIC WITH_XPU)
+elseif(WITH_CUDA)
+    target_compile_definitions(eco PUBLIC WITH_CUDA)
+endif()
 
 add_dependencies(
     eco
@@ -42,23 +61,12 @@ set(COMMON_LIBS
     yaml-cpp
     spdlog::spdlog
     )
-if(DEFINED WITH_XPU)
-       find_library(LIBZE_LOADER_LIBRARY NAMES ze_loader PATHS ${LIBZE_LOADER_PATH})
-       set(COMMON_LIBS
-               ${COMMON_LIBS}
-               ${LIBZE_LOADER_LIBRARY}
-               )
-
-else()
-       set(COMMON_LIBS
-               ${COMMON_LIBS}
-               nvidia-ml
-               cuda
-               )
+if(WITH_XPU)
+    list(APPEND COMMON_LIBS ${LIBZE_LOADER_LIBRARY})
 endif()
 
 #TODO: Add suport in DEPO for XPU
-if(NOT DEFINED WITH_XPU OR WITH_XPU STREQUAL "OFF" OR WITH_XPU STREQUAL "0")
+if(NOT WITH_XPU)
     add_subdirectory(apps/DEPO)
 endif()
 add_subdirectory(apps/StEP)

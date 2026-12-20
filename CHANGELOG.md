@@ -1,0 +1,32 @@
+# Changelog
+
+Notable changes to SPLiT are documented here. This project follows Semantic Versioning;
+see the versioning policy in the README.
+
+## [Unreleased]
+
+### Added
+
+- Initial hardware support matrix, including implementation and test coverage notes.
+- Added a CPU-only build mode that does not require CUDA or XPU libraries.
+- DEPO multi-GPU NVIDIA support: `--gpu 0,1,...` builds a `MultiCudaDevice` that applies one shared power cap to all listed GPUs and sums their power.
+- DEPO `--async` (with several GPUs): per-GPU power caps, searching one GPU at a time while the others are held fixed, and `--pair-check` to compare the split caps with both GPUs at the lower cap.
+- DEPO `--keep-cap` (searches around the kept cap, within `keepCapBandW` watts), `--persistent-kernel` (tuning starts after sustained kernel activity) and `--log` (one line per GPU search and per execution phase).
+- `testPhaseRepeats` config parameter: repeated test phases accumulated per search candidate.
+- `tuningStartDelaySec` config parameter: delay before the first reference window and search.
+- Per-GPU power logs `power_log_gpuN.csv` with per-GPU plots, and `average_result.csv` and `summed_results.csv` for multi-GPU runs.
+- `configs/llm_vllm.yaml` profile for vLLM/LLM runs (`tuningStartDelaySec: 60`).
+
+### Changed
+
+- Added CMake project version metadata (`0.1.0`) and documented the `vMAJOR.MINOR.PATCH`
+  release tag convention.
+- Made CUDA an explicit, default-on CMake option, added an XPU/CUDA mutual-exclusion check,
+  and replaced the hard-coded CUDA include path with CMake Toolkit discovery.
+- Raised the minimum CMake version to 3.17 for `FindCUDAToolkit`.
+
+### Fixed
+
+- Fixed several worker processes overwriting one `kernels_count` file: the CUPTI injection now writes `kernels_count.<pid>` per process and DEPO sums them.
+- Updated the README to refer to the actual `config.yaml` configuration file.
+- Made the `WITH_XPU` CMake option select the XPU backend only when enabled.

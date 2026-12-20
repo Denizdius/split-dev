@@ -17,6 +17,7 @@
 #pragma once
 
 #include "eco_constants.hpp"
+#include <cstdint>
 
 static constexpr int UNDEFINED_FD {-1};
 
