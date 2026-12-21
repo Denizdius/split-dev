@@ -105,6 +105,10 @@ class SearchAlgorithm
             procStatus,
             childProcID);
           std::cout << "# Decode-only window: " << window.summary(sample) << "\n";
+          if (decodeOnly.loadModel)
+          {
+            std::cout << "# Load-corrected: " << TokenWindow::loadSummary(*decodeOnly.loadModel, sample, reference) << "\n";
+          }
         }
         else
         {

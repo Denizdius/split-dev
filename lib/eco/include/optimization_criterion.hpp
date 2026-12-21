@@ -18,7 +18,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
+#include <vector>
 #include "data_structures/power_and_perf_result.hpp"
+#include "step_load_model.hpp"
 
 class OptimizationCriterion
 {
@@ -33,11 +36,40 @@ class OptimizationCriterion
     {
     }
 
-    bool isBetter(
-      const PowAndPerfResult& currentBest,
-      const PowAndPerfResult& candidate,
+    // Score windows on load-corrected step time. The model may keep learning during a search,
+    // so results are corrected whenever they are compared, not when they are measured.
+    void setLoadModel(std::shared_ptr<const StepLoadModel> model)
+    {
+      loadModel_ = std::move(model);
+    }
+
+    PowAndPerfResult corrected(
+      const PowAndPerfResult& result,
       const PowAndPerfResult& reference) const
     {
+      return loadModel_ ? loadModel_->correct(result, reference) : result;
+    }
+
+    // Best of the measured results, or the reference if none beats it.
+    PowAndPerfResult pickBest(
+      const std::vector<PowAndPerfResult>& results,
+      const PowAndPerfResult& reference) const
+    {
+      PowAndPerfResult best = reference;
+      for (const auto& result : results)
+      {
+        if (isBetter(best, result, reference)) best = result;
+      }
+      return best;
+    }
+
+    bool isBetter(
+      const PowAndPerfResult& measuredBest,
+      const PowAndPerfResult& measuredCandidate,
+      const PowAndPerfResult& reference) const
+    {
+      const auto currentBest = corrected(measuredBest, reference);
+      const auto candidate = corrected(measuredCandidate, reference);
       switch (metric_)
       {
         case TargetMetric::MIN_E:
@@ -87,7 +119,7 @@ class OptimizationCriterion
       const PowAndPerfResult& result,
       const PowAndPerfResult& reference) const
     {
-      const double decodeSpeed = result.getInstrPerSecond();
+      const double decodeSpeed = corrected(result, reference).getInstrPerSecond();
       const double referencePrefillSpeed = reference.getPromptTokensPerSecond();
       if (!hasPerformanceLimit() || referencePrefillSpeed <= 0.0 || reference.promptTokensPerToken_ <= 0.0)
       {
@@ -161,4 +193,5 @@ class OptimizationCriterion
     TargetMetric metric_;
     double maxPerformanceLoss_;
     double k_;
+    std::shared_ptr<const StepLoadModel> loadModel_;
 };

@@ -18,6 +18,8 @@
 
 #include "algorithms/abstract_search_algorithm.hpp"
 
+#include <vector>
+
 
 class LinearSearchAlgorithm : public SearchAlgorithm
 {
@@ -39,7 +41,7 @@ class LinearSearchAlgorithm : public SearchAlgorithm
       const auto maxLimitInMictoWatts = maxLimitInWatts * 1e6;
       const long long STEP = static_cast<long long>((maxLimitInMictoWatts - minLimitInMictoWatts) / 10);
 
-      auto bestResultSoFar = reference;
+      std::vector<PowAndPerfResult> results;
       long long currentLimitInMicroWatts = static_cast<long long>(maxLimitInMictoWatts);
       constexpr unsigned MAX_CONSECUTIVE_INFEASIBLE_RESULTS = 2;
       unsigned consecutiveInfeasibleResults = 0;
@@ -70,10 +72,7 @@ class LinearSearchAlgorithm : public SearchAlgorithm
           }
         }
 
-        if (criterion.isBetter(bestResultSoFar, currentResult, reference))
-        {
-          bestResultSoFar = std::move(currentResult);
-        }
+        results.push_back(currentResult);
 
         if (criterion.hasPerformanceLimit() &&
             consecutiveInfeasibleResults >= MAX_CONSECUTIVE_INFEASIBLE_RESULTS)
@@ -92,6 +91,6 @@ class LinearSearchAlgorithm : public SearchAlgorithm
         }
         updateChildStatus(childProcID, procStatus);
       }
-      return static_cast<unsigned long>(bestResultSoFar.appliedPowerCapInWatts_ * 1e6);
+      return static_cast<unsigned long>(criterion.pickBest(results, reference).appliedPowerCapInWatts_ * 1e6);
     }
 };

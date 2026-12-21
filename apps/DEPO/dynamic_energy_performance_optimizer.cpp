@@ -231,7 +231,9 @@ int main (int argc, char *argv[])
             "work counter: kernels (CUPTI kernel launches), graphs (kernels plus the kernel nodes of each CUDA Graph launch), "
             "or tokens (generated tokens from vLLM via profiling_injection/token_counter; no CUPTI injection)")
         ("decode-only", "with --perf-counter tokens: test windows skip slices without new tokens (prefill), as the reference window does; "
-            "prefill is timed separately and counts towards --en-perf-limit");
+            "prefill is timed separately and counts towards --en-perf-limit")
+        ("load-corrected", "with --decode-only: score speed and energy on decode step time corrected for the number of running requests, "
+            "instead of tokens per second");
 #endif
     po::variables_map optionsMap;
     const int appStart = findAppStart(argc, argv);
@@ -385,6 +387,15 @@ int main (int argc, char *argv[])
         }
         std::cout << "[DEPO] --decode-only: test windows count only slices with new tokens; prefill is timed separately.\n";
     }
+    if (optionsMap.count("load-corrected") || eco->loadCorrectedRequestedInConfig())
+    {
+        if (!eco->enableLoadCorrectedSpeed())
+        {
+            std::cerr << "[DEPO] --load-corrected needs --decode-only (and --perf-counter tokens).\n";
+            return 1;
+        }
+        std::cout << "[DEPO] --load-corrected: windows are scored on decode step time corrected for running requests.\n";
+    }
     if (optionsMap.count("persistent-kernel"))
     {
         eco->enablePersistentKernelTrigger();
@@ -464,6 +475,7 @@ int main (int argc, char *argv[])
         unsetenv("DEPO_COUNTER_DIR");
         unsetenv("DEPO_TOKEN_FLUSH_MS");
         unsetenv("DEPO_PROMPT_STATE");
+        unsetenv("DEPO_DECODE_STEPS");
     }
 #endif
 

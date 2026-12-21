@@ -15,6 +15,11 @@ With ``DEPO_PROMPT_STATE=1`` (DEPO's decode-only windows) it also writes ``promp
 "<prompt tokens of requests that produced their first token> <requests in flight>". DEPO uses it to tell
 prefill (requests in flight, no new tokens) from idle time (no requests) and to measure prefill speed.
 
+With ``DEPO_DECODE_STEPS=1`` as well (DEPO's load-corrected speed) it writes ``decode_steps.<pid>``: one
+line "<running requests> <steps> <seconds>" per number of running requests, cumulative. Only steps that
+purely decoded count: a step in which a request got its first token and the steps right before and after
+it are left out. Step times are differences of the engine's own timestamps.
+
 Use it through ``sitecustomize.py`` next to this file (DEPO puts this directory on ``PYTHONPATH`` and
 sets ``DEPO_TOKEN_COUNTER=1``), or call ``install()`` from your own launcher.
 """
@@ -39,6 +44,9 @@ _flush_s = 0.05
 _prompt_state = False
 _prompt_tokens = 0
 _processors = weakref.WeakSet()
+_decode_steps = False
+_steps = {}  # running requests -> (steps, seconds)
+_recent = []  # last two engine steps: [timestamp, running requests, had a first token]
 
 
 def generated_tokens():
@@ -75,6 +83,7 @@ def _flush():
 def _writer_loop():
     last = -1
     last_state = None
+    last_steps = ""
     while True:
         time.sleep(_flush_s)
         value = _count
@@ -85,6 +94,11 @@ def _writer_loop():
             if state != last_state:
                 _write_atomic(os.path.join(_counter_dir, "prompt_state.%d" % os.getpid()), state)
                 last_state = state
+        if _decode_steps and value != last:
+            steps = _steps_text()
+            if steps != last_steps:
+                _write_atomic(os.path.join(_counter_dir, "decode_steps.%d" % os.getpid()), steps)
+                last_steps = steps
         if value != last:
             _write_atomic(_counter_path(), value)
             last = value
@@ -100,13 +114,37 @@ def _start_writer():
     atexit.register(_flush)
 
 
+def _record_step(timestamp, running, had_first_token):
+    if _recent and _recent[-1][0] == timestamp:
+        # AsyncLLM passes a large step on in several chunks with the same timestamp.
+        _recent[-1][1] += running
+        _recent[-1][2] |= had_first_token
+        return
+    # The new step completes the neighbourhood of the one before it.
+    if len(_recent) == 2:
+        (before_ts, _, before_first), (ts, count, first) = _recent
+        if not (before_first or first or had_first_token) and ts > before_ts:
+            n, seconds = _steps.get(count, (0, 0.0))
+            _steps[count] = (n + 1, seconds + ts - before_ts)
+        del _recent[0]
+    _recent.append([timestamp, running, had_first_token])
+
+
+def _steps_text():
+    return "".join("%d %d %.6f\n" % (r, n, t) for r, (n, t) in sorted(list(_steps.items())))
+
+
 def _count_finished_prefills(processor, outputs):
+    """Adds the prompts that just got their first token; returns whether there were any."""
     global _prompt_tokens
+    found = False
     for out in outputs:
         if out.new_token_ids:
             state = processor.request_states.get(out.request_id)
             if state is not None and state.is_prefilling:
                 _prompt_tokens += state.prompt_len
+                found = True
+    return found
 
 
 def _track_prompts(cls):
@@ -137,12 +175,17 @@ def _patch(module):
     def process_outputs(self, engine_core_outputs, *args, **kwargs):
         global _count
         n = 0
+        running = 0
         for out in engine_core_outputs:
             ids = out.new_token_ids
             if ids:
                 n += len(ids)
+                running += 1
         if n and self in _processors:
-            _count_finished_prefills(self, engine_core_outputs)
+            had_first_token = _count_finished_prefills(self, engine_core_outputs)
+            if _decode_steps:
+                timestamp = args[0] if args else kwargs.get("engine_core_timestamp")
+                _record_step(time.monotonic() if timestamp is None else timestamp, running, had_first_token)
         if n:
             # Only the thread running the engine loop calls this, so a plain += is enough;
             # the writer thread only reads the int.
@@ -187,8 +230,9 @@ class _Finder(importlib.abc.MetaPathFinder):
 
 def install(counter_dir=None, flush_ms=None):
     """Count generated tokens in this process once vLLM's output processor is imported."""
-    global _counter_dir, _flush_s, _prompt_state
+    global _counter_dir, _flush_s, _prompt_state, _decode_steps
     _prompt_state = os.environ.get("DEPO_PROMPT_STATE") == "1"
+    _decode_steps = _prompt_state and os.environ.get("DEPO_DECODE_STEPS") == "1"
     _counter_dir = counter_dir or os.environ.get("DEPO_COUNTER_DIR") or os.getcwd()
     ms = flush_ms if flush_ms is not None else os.environ.get("DEPO_TOKEN_FLUSH_MS", "50")
     try:

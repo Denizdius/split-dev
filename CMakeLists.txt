@@ -133,6 +133,12 @@ target_link_libraries(test_decode_window eco ${COMMON_LIBS})
 add_dependencies(test_decode_window eco pcm)
 add_test(NAME test_decode_window COMMAND test_decode_window)
 
+add_executable(test_load_correction tests/test_load_correction.cpp)
+target_include_directories(test_load_correction PRIVATE ${CMAKE_SOURCE_DIR}/lib/eco/include)
+target_link_libraries(test_load_correction eco ${COMMON_LIBS})
+add_dependencies(test_load_correction eco pcm)
+add_test(NAME test_load_correction COMMAND test_load_correction)
+
 add_executable(test_counter_drop tests/test_counter_drop.cpp)
 target_include_directories(test_counter_drop PRIVATE ${CMAKE_SOURCE_DIR}/lib/eco/include)
 target_link_libraries(test_counter_drop eco ${COMMON_LIBS})

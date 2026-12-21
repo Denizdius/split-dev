@@ -105,6 +105,9 @@ class Eco
     // Decode-only windows: test windows skip 0-token slices like the reference window does.
     // False unless the work counter is generated tokens (--perf-counter tokens).
     bool enableDecodeOnlyWindows();
+    // Score windows on load-corrected step time. False unless decode-only windows are on.
+    bool enableLoadCorrectedSpeed();
+    bool loadCorrectedRequestedInConfig() const { return cfg_.loadCorrectedSpeed_ != 0; }
     bool decodeOnlyRequestedInConfig() const { return cfg_.decodeOnlyWindows_ != 0; }
     bool isClockCapMode() const { return device_->isClockCapMode(); }
     // Call first thing in main(), before any thread is created: blocks SIGINT/SIGTERM

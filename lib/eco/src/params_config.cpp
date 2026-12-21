@@ -153,6 +153,10 @@ void ParamsConfig::loadConfig()
     {
         decodeOnlyPrefillWaitSec_ = config["decodeOnlyPrefillWaitSec"].as<double>();
     }
+    if (config["loadCorrectedSpeed"])
+    {
+        loadCorrectedSpeed_ = config["loadCorrectedSpeed"].as<int>();
+    }
     if (config["keepCapBandMHz"])
     {
         keepCapBandMHz_ = config["keepCapBandMHz"].as<int>();

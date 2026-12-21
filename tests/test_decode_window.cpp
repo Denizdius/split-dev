@@ -49,6 +49,14 @@ public:
     std::string getDeviceTypeString() const override { return "batch"; }
     void triggerPowerApiSample() override {}
 
+    // One step per 2 ms of decode (200 tokens), always with 5 requests running.
+    DecodeSteps getDecodeSteps() const override
+    {
+        const_cast<BatchDevice*>(this)->advance();
+        const double steps = std::floor(tokens_ / 200.0);
+        return {{5, {steps, decodeSeconds_}}};
+    }
+
     void stopDecoding() { decodeSpeed_ = [](double) { return 0.0; }; }
 
 private:
@@ -68,7 +76,7 @@ private:
             const double need = (1.0 - progress_) * nominal / speed;
             const double used = std::min(left, need);
             const double share = nominal > 0.0 ? used * speed / nominal : 0.0;
-            if (phase_ == DECODE) tokens_ += share * DECODE_TOKENS;
+            if (phase_ == DECODE) { tokens_ += share * DECODE_TOKENS; decodeSeconds_ += used; }
             progress_ += share;
             left -= used;
             if (used >= need)
@@ -84,7 +92,7 @@ private:
     double idleS_;
     bool reportsPrompt_;
     double cap_ {200.0};
-    double tokens_ {0.0}, promptTokens_ {0.0};
+    double tokens_ {0.0}, promptTokens_ {0.0}, decodeSeconds_ {0.0};
     Phase phase_ {PREFILL};
     double progress_ {0.0};
     Clock::time_point last_;
@@ -180,6 +188,19 @@ int main()
         auto slow = [](double cap) { return cap < 150.0 ? 0.7 : 1.0; };
         auto s = measure(std::make_shared<BatchDevice>(slow, full, 0.0), wait, 100000000UL, 60, anyReference);
         CHECK(s.prefillPromptTokens_ == 0.0);
+    }
+
+    // Load correction: each window takes only its own steps, and adds them to the shared model.
+    {
+        auto dev = std::make_shared<BatchDevice>(full, full, 0.0);
+        CHECK(measure(dev, on, 200000000UL, 100, anyReference).decodeSteps_.empty());
+        DecodeWindowOptions correct = on;
+        correct.loadModel = std::make_shared<StepLoadModel>();
+        auto r = measure(dev, correct, 200000000UL, 400, anyReference);
+        CHECK(r.decodeSteps_.size() == 1);
+        CHECK(near(r.decodeSteps_[5].seconds, 0.4, 0.10));
+        CHECK(near(r.decodeSteps_[5].count, 200.0, 0.10));
+        CHECK(correct.loadModel->windowCount() == 1);
     }
 
     // The app stops producing tokens: the window ends instead of waiting forever.

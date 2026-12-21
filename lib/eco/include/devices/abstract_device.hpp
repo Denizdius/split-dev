@@ -24,6 +24,7 @@
 #include <cpucounters.h>
 #include "eco_constants.hpp"
 #include "devices/kernel_counter.hpp"
+#include "step_load_model.hpp"
 
 /// Decode-only windows (DEPO --decode-only): how the reference and test windows treat 0-token slices.
 struct DecodeWindowOptions
@@ -37,6 +38,8 @@ struct DecodeWindowOptions
     double minRelativeDecodeSpeed {0.0};
     /// Give up on a window after this much 0-token time; 0 = 4 windows, at least 15 s.
     double maxSkipSec {0.0};
+    /// Load-corrected speed (DEPO --load-corrected): record decode steps and learn from every window. Null = off.
+    std::shared_ptr<StepLoadModel> loadModel;
 };
 
 class Device
@@ -107,6 +110,8 @@ public:
     {
         return depoPerfCounterSource() == DepoPerfCounterSource::TOKENS ? readDepoPromptStateFiles() : std::nullopt;
     }
+    /// Cumulative decode steps of the app, if its token counter records them (--load-corrected).
+    virtual DecodeSteps getDecodeSteps() const { return readDepoDecodeStepFiles(); }
     std::pair<unsigned, unsigned> applySearchBounds(std::pair<unsigned, unsigned> hardware) const
     {
         if (!searchBoundsW_) return hardware;

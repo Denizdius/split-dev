@@ -60,6 +60,12 @@ class TokenWindow
         }
 
         const auto slice = takeSlice();
+        // Steps from before the window, or from while the new cap took effect, end in the first slice.
+        if (options.loadModel && !hasStepBaseline_)
+        {
+          stepBaseline_ = deviceState_.getDevice()->getDecodeSteps();
+          hasStepBaseline_ = true;
+        }
         const bool hasTokens = slice.instructionsCount_ > 0.0;
         if (options.enabled) trackPrefill(slice, hasTokens);
         if (hasTokens)
@@ -81,7 +87,38 @@ class TokenWindow
       result.prefillPromptTokens_ = prefillPromptTokens_;
       result.prefillSeconds_ = prefillPromptTokens_ > 0.0 ? prefillSeconds_ : 0.0;
       result.promptTokensPerToken_ = promptTokensPerToken_;
+      if (options.loadModel)
+      {
+        result.decodeSteps_ = decodeStepsSince(stepBaseline_, deviceState_.getDevice()->getDecodeSteps());
+        options.loadModel->addWindow(result.decodeSteps_);
+      }
       return result;
+    }
+
+    // Load-corrected against plain token rate, both relative to the reference.
+    static std::string loadSummary(const StepLoadModel& model, const PowAndPerfResult& result, const PowAndPerfResult& reference)
+    {
+      double steps = 0.0, requests = 0.0;
+      for (const auto& [running, group] : result.decodeSteps_)
+      {
+        steps += group.count;
+        requests += running * group.count;
+      }
+      const auto corrected = model.correct(result, reference);
+      std::ostringstream oss;
+      oss << std::fixed << std::setprecision(0) << steps << " steps, " << std::setprecision(1)
+          << (steps > 0.0 ? requests / steps : 0.0) << " running on average, rho " << std::setprecision(4) << model.rho()
+          << std::setprecision(3) << "; decode speed vs reference: corrected "
+          << corrected.getInstrPerSecond() / reference.getInstrPerSecond()
+          << ", tokens/s " << result.getInstrPerSecond() / reference.getInstrPerSecond()
+          << "; energy per work vs reference: corrected "
+          << corrected.getEnergyPerInstr() / reference.getEnergyPerInstr()
+          << ", per token " << result.getEnergyPerInstr() / reference.getEnergyPerInstr();
+      if (model.speed(result.decodeSteps_) <= 0.0 || model.speed(reference.decodeSteps_) <= 0.0)
+      {
+        oss << " (too few steps recorded, not corrected)";
+      }
+      return oss.str();
     }
 
     double skippedSeconds() const { return skippedUs_ / 1e6; }
@@ -188,6 +225,9 @@ class TokenWindow
     bool hasActive_ {false}, hasAll_ {false};
     double skippedUs_ {0.0};
     double idleSeconds_ {0.0};
+
+    DecodeSteps stepBaseline_;
+    bool hasStepBaseline_ {false};
 
     Slice previous_ {Slice::NONE};
     bool sawPromptState_ {false};

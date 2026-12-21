@@ -92,7 +92,8 @@ PHASES_APP = textwrap.dedent(
 )
 
 
-def check_phases():
+def run_app(app, **extra_env):
+    """Run app with the fake vLLM and the token counter; returns the process and the files it left."""
     with tempfile.TemporaryDirectory() as tmp:
         pkg = os.path.join(tmp, "pkgs")
         for rel, text in dict(FAKE, **{"vllm/v1/engine/output_processor.py": PHASES_PROCESSOR}).items():
@@ -103,14 +104,60 @@ def check_phases():
         out_dir = os.path.join(tmp, "run")
         os.makedirs(out_dir)
         env = dict(os.environ, PYTHONPATH=COUNTER_DIR + os.pathsep + pkg, DEPO_TOKEN_COUNTER="1",
-                   DEPO_COUNTER_DIR=out_dir, DEPO_TOKEN_FLUSH_MS="20", DEPO_PROMPT_STATE="1")
-        res = subprocess.run([sys.executable, "-c", PHASES_APP], cwd=out_dir, env=env, capture_output=True, text=True)
-        assert res.returncode == 0, res.stderr
-        assert res.stdout.strip() == "3", (res.stdout, res.stderr)
+                   DEPO_COUNTER_DIR=out_dir, DEPO_TOKEN_FLUSH_MS="20", DEPO_PROMPT_STATE="1", **extra_env)
+        res = subprocess.run([sys.executable, "-c", app], cwd=out_dir, env=env, capture_output=True, text=True)
+        return res, os.listdir(out_dir)
+
+
+def check_phases():
+    res, _ = run_app(PHASES_APP)
+    assert res.returncode == 0, res.stderr
+    assert res.stdout.strip() == "3", (res.stdout, res.stderr)
+
+
+STEPS_APP = textwrap.dedent(
+    """
+    import os, time
+    from types import SimpleNamespace as O
+    from vllm.v1.engine.output_processor import OutputProcessor
+
+    p = OutputProcessor()
+    def step(ts, ids, finished=()):
+        p.process_outputs([O(request_id=i, new_token_ids=[1], finished=i in finished) for i in ids], ts)
+
+    for i in "abc":
+        p.add_request(i, 100)
+    step(10.0, "ab")                       # first tokens: prefill
+    step(10.5, "ab")                       # next to a prefill
+    step(10.6, "ab")
+    step(10.7, "ab")
+    step(10.9, "ab")                       # next to c's prefill
+    step(12.0, "abc")                      # c's first token
+    step(13.0, "abc")                      # next to a prefill
+    step(13.2, "ab"); step(13.2, "c")      # one step passed on in two chunks (AsyncLLM)
+    step(13.4, "abc", finished="a")
+    step(13.5, "bc")
+    step(13.6, "bc")                       # last step so far: its neighbour is unknown
+    time.sleep(0.2)
+    print(open("decode_steps.%d" % os.getpid()).read())
+    """
+)
+
+
+def check_steps():
+    res, _ = run_app(STEPS_APP, DEPO_DECODE_STEPS="1")
+    assert res.returncode == 0, res.stderr
+    steps = {int(r): (int(n), round(float(t), 6)) for r, n, t in (l.split() for l in res.stdout.split("\n") if l)}
+    assert steps == {2: (3, 0.3), 3: (2, 0.4)}, steps
+
+    # Off by default.
+    res, files = run_app(STEPS_APP)
+    assert "FileNotFoundError" in res.stderr and not any(f.startswith("decode_steps") for f in files), files
 
 
 def main():
     check_phases()
+    check_steps()
     with tempfile.TemporaryDirectory() as tmp:
         pkg = os.path.join(tmp, "pkgs")
         for rel, text in FAKE.items():

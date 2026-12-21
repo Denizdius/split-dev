@@ -52,7 +52,15 @@ int main()
     const auto promptState = readDepoPromptStateFiles();
     CHECK(promptState && promptState->promptTokens == 1500ULL && promptState->requestsInFlight == 8ULL);
 
+    // Decode steps per running count, summed over processes; a cut-off last line is ignored.
+    CHECK(readDepoDecodeStepFiles().empty());
+    writeFile("decode_steps.1", "8 100 1.5\n7 10 0.125\n");
+    writeFile("decode_steps.2", "8 50 0.5\n6 3");
+    const auto steps = readDepoDecodeStepFiles();
+    CHECK(steps.size() == 2 && steps.at(8).count == 150.0 && steps.at(8).seconds == 2.0 && steps.at(7).count == 10.0);
+
     clearDepoKernelCounterFiles();
+    CHECK(readDepoDecodeStepFiles().empty());
     CHECK(!readDepoPromptStateFiles().has_value());
     CHECK(sumDepoTokenCountFiles() == 0ULL);
     CHECK(sumDepoKernelCountFiles() == 0ULL);

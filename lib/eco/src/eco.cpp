@@ -375,6 +375,16 @@ bool Eco::enableDecodeOnlyWindows()
     return true;
 }
 
+bool Eco::enableLoadCorrectedSpeed()
+{
+    auto options = device_->decodeWindowOptions();
+    if (!options.enabled) return false;
+    options.loadModel = std::make_shared<StepLoadModel>();
+    device_->setDecodeWindowOptions(options);
+    setenv("DEPO_DECODE_STEPS", "1", 1);
+    return true;
+}
+
 // TODO: try to exclude printing from ECO
 static inline
 void printLine() {
@@ -693,14 +703,17 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                 algorithm = GoldenSectionSearchAlgorithm();
             }
             //----------------------------------------------------------------------------
-            const OptimizationCriterion criterion(targerMetric, maxPerformanceLoss, cfg_.k_);
+            OptimizationCriterion criterion(targerMetric, maxPerformanceLoss, cfg_.k_);
+            const auto loadModel = device_->decodeWindowOptions().loadModel;
+            criterion.setLoadModel(loadModel);
             if (device_->decodeWindowOptions().enabled && criterion.hasPerformanceLimit())
             {
                 // The limit covers prefill too, which needs a prefill speed in the reference.
                 auto options = device_->decodeWindowOptions();
                 options.referencePrefillWaitSec = REFERENCE_PREFILL_WAIT_S;
                 options.prefillWaitSec = cfg_.decodeOnlyPrefillWaitSec_;
-                options.minRelativeDecodeSpeed = 1.0 - maxPerformanceLoss;
+                // The token rate that this check uses is what the load correction does not trust.
+                options.minRelativeDecodeSpeed = loadModel ? 0.0 : 1.0 - maxPerformanceLoss;
                 device_->setDecodeWindowOptions(options);
                 if (!device_->isClockCapMode() && options.prefillWaitSec <= 0.0)
                 {
@@ -797,6 +810,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                         && !(keepCap_ && !lastPerGpuCapsW_.empty());
                     clockSamples_.clear();
                     collectClockSamples_ = measureSustained;
+                    if (loadModel) loadModel->clear(); // learn anew in every search
                     referenceRun = measureReferenceWindow(cfg_.referenceRunMultiplier_ * cfg_.usTestPhasePeriod_, childProcId, status);
                     collectClockSamples_ = false;
                     logger_.logPowerLogLine(devStateGlobal_, referenceRun);
