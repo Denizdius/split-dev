@@ -18,6 +18,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -27,6 +28,8 @@
 //   kernels_gpu_<domain-bus-dev>.<pid>   launches on one GPU, keyed by lowercase-hex PCI bus ID (e.g. kernels_gpu_0000-65-00.1234)
 //   tokens_count.<pid>                   generated tokens of that process, written by the vLLM token counter
 //                                        (profiling_injection/token_counter) when DEPO runs with --perf-counter tokens
+//   prompt_state.<pid>                   "<prompt tokens of prefilled requests> <requests in flight>" of that process,
+//                                        written by the same counter for decode-only windows (DEPO_PROMPT_STATE=1)
 // Each process writes its own files so workers cannot overwrite each other.
 // DEPO sums those files. A missing directory or a half-written file contributes nothing; *.tmp files are ignored.
 
@@ -70,7 +73,7 @@ inline bool isDepoKernelCounterFile(const std::string& name)
         return true; // stale temporary files are removed on clear as well
     }
     return name == "kernels_count" || name.rfind("kernels_count.", 0) == 0 || name.rfind("kernels_gpu_", 0) == 0
-        || name.rfind("tokens_count.", 0) == 0;
+        || name.rfind("tokens_count.", 0) == 0 || name.rfind("prompt_state.", 0) == 0;
 }
 
 /// Sum the first-line values of all regular files in the cwd whose name matches \p prefix(.<pid>).
@@ -133,6 +136,37 @@ inline unsigned long long sumDepoKernelCountFiles()
 inline unsigned long long sumDepoTokenCountFiles()
 {
     return sumDepoKernelCountFilesWithPrefix("tokens_count");
+}
+
+/// Prefill progress of the vLLM front end, see prompt_state.<pid> above.
+struct DepoPromptState
+{
+    unsigned long long promptTokens {0};     ///< prompt tokens of requests that produced their first token
+    unsigned long long requestsInFlight {0}; ///< 0 means the engine is idle, not prefilling
+};
+
+/// Sum of all prompt_state.<pid> files in the cwd; nullopt if no process writes one.
+inline std::optional<DepoPromptState> readDepoPromptStateFiles()
+{
+    namespace fs = std::filesystem;
+    std::optional<DepoPromptState> sum;
+    std::error_code ec;
+    for (fs::directory_iterator it(".", ec), end; !ec && it != end; it.increment(ec))
+    {
+        if (!hasDepoKernelCounterPrefix(it->path().filename().string(), "prompt_state"))
+        {
+            continue;
+        }
+        std::ifstream in(it->path());
+        DepoPromptState one;
+        if (in >> one.promptTokens >> one.requestsInFlight)
+        {
+            if (!sum) sum.emplace();
+            sum->promptTokens += one.promptTokens;
+            sum->requestsInFlight += one.requestsInFlight;
+        }
+    }
+    return sum;
 }
 
 /// Work counter for the configured source (kernels and graphs share the kernels_count files).

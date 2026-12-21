@@ -21,6 +21,7 @@
 #include "logging/both_stream.hpp"
 #include "logging/log.hpp"
 #include "optimization_criterion.hpp"
+#include "algorithms/token_window.hpp"
 
 
 class SearchAlgorithm
@@ -92,14 +93,30 @@ class SearchAlgorithm
       PowAndPerfResult accumulated;
       for (int r = 0; r < repeats; ++r)
       {
-        auto sample = sampleAndAccumulatePowAndPerfForGivenPeriod(
-          tuningTimeWindowInMilliSeconds * 1000,
-          powerSamplingPeriodInMilliSeconds,
-          deviceState,
-          trigger,
-          procStatus,
-          childProcID,
-          logger);
+        PowAndPerfResult sample;
+        const auto& decodeOnly = device->decodeWindowOptions();
+        if (decodeOnly.enabled)
+        {
+          TokenWindow window(deviceState, trigger, logger, powerSamplingPeriodInMilliSeconds);
+          sample = window.measure(
+            tuningTimeWindowInMilliSeconds * 1000,
+            decodeOnly,
+            decodeOnly.minRelativeDecodeSpeed * reference.getInstrPerSecond(),
+            procStatus,
+            childProcID);
+          std::cout << "# Decode-only window: " << window.summary(sample) << "\n";
+        }
+        else
+        {
+          sample = sampleAndAccumulatePowAndPerfForGivenPeriod(
+            tuningTimeWindowInMilliSeconds * 1000,
+            powerSamplingPeriodInMilliSeconds,
+            deviceState,
+            trigger,
+            procStatus,
+            childProcID,
+            logger);
+        }
         logger.logPowerLogLine(deviceState, sample, reference);
         if (r == 0) accumulated = sample;
         else accumulated += sample;

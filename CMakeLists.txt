@@ -126,6 +126,13 @@ target_link_libraries(test_search_algorithms eco ${COMMON_LIBS})
 add_dependencies(test_search_algorithms eco pcm)
 add_test(NAME test_search_algorithms COMMAND test_search_algorithms)
 
+add_executable(test_decode_window tests/test_decode_window.cpp)
+target_include_directories(test_decode_window PRIVATE ${CMAKE_SOURCE_DIR}/lib/eco/include)
+target_compile_definitions(test_decode_window PRIVATE SPLIT_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_link_libraries(test_decode_window eco ${COMMON_LIBS})
+add_dependencies(test_decode_window eco pcm)
+add_test(NAME test_decode_window COMMAND test_decode_window)
+
 add_executable(test_counter_drop tests/test_counter_drop.cpp)
 target_include_directories(test_counter_drop PRIVATE ${CMAKE_SOURCE_DIR}/lib/eco/include)
 target_link_libraries(test_counter_drop eco ${COMMON_LIBS})

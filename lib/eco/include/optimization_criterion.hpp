@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include "data_structures/power_and_perf_result.hpp"
 
@@ -76,6 +77,39 @@ class OptimizationCriterion
       return metric_ == TargetMetric::MIN_E_WITH_PERF_LIMIT;
     }
 
+    // Speed the performance limit is judged on, in instructions (tokens) per second.
+    // Normally the measured rate. With decode-only windows whose reference also timed
+    // prefill, it is the overall rate: time per token = 1/decode speed + prompt tokens
+    // per token / prefill speed. For a result that saw no complete prefill, prefill is
+    // assumed to have slowed down as much as decode, or as much as the clock if that is more
+    // (prefill is compute-bound and follows the clock; decode mostly waits for memory).
+    double speed(
+      const PowAndPerfResult& result,
+      const PowAndPerfResult& reference) const
+    {
+      const double decodeSpeed = result.getInstrPerSecond();
+      const double referencePrefillSpeed = reference.getPromptTokensPerSecond();
+      if (!hasPerformanceLimit() || referencePrefillSpeed <= 0.0 || reference.promptTokensPerToken_ <= 0.0)
+      {
+        return decodeSpeed;
+      }
+      double prefillSpeed = result.getPromptTokensPerSecond();
+      if (prefillSpeed <= 0.0)
+      {
+        double share = decodeSpeed / reference.getInstrPerSecond();
+        if (reference.fullPrefillSpeedCap_ > 0.0)
+        {
+          share = std::min(share, result.appliedPowerCapInWatts_ / reference.fullPrefillSpeedCap_);
+        }
+        prefillSpeed = referencePrefillSpeed * share;
+      }
+      if (!(decodeSpeed > 0.0) || !(prefillSpeed > 0.0))
+      {
+        return 0.0;
+      }
+      return 1.0 / (1.0 / decodeSpeed + reference.promptTokensPerToken_ / prefillSpeed);
+    }
+
     bool isFeasible(
       const PowAndPerfResult& candidate,
       const PowAndPerfResult& reference) const
@@ -85,8 +119,8 @@ class OptimizationCriterion
         return true;
       }
 
-      const double referenceIps = reference.getInstrPerSecond();
-      const double candidateIps = candidate.getInstrPerSecond();
+      const double referenceIps = speed(reference, reference);
+      const double candidateIps = speed(candidate, reference);
 
       if (!std::isfinite(referenceIps) || referenceIps <= 0.0)
       {
@@ -106,8 +140,8 @@ class OptimizationCriterion
       const PowAndPerfResult& candidate,
       const PowAndPerfResult& reference) const
     {
-      const double bestIps = currentBest.getInstrPerSecond();
-      const double candidateIps = candidate.getInstrPerSecond();
+      const double bestIps = speed(currentBest, reference);
+      const double candidateIps = speed(candidate, reference);
       const bool bestAccepted = isFeasible(currentBest, reference);
       const bool candidateAccepted = isFeasible(candidate, reference);
 

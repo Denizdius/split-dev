@@ -43,7 +43,17 @@ int main()
     CHECK(sumDepoPerfCounterFiles() == 500ULL);
     depoPerfCounterSource() = DepoPerfCounterSource::KERNELS;
 
+    // Prompt state: absent, then summed over processes; half-written files are ignored.
+    CHECK(!readDepoPromptStateFiles().has_value());
+    writeFile("prompt_state.1", "1000 8");
+    writeFile("prompt_state.2", "500 0");
+    writeFile("prompt_state.3", "7");
+    writeFile("prompt_state.4.tmp", "9 9");
+    const auto promptState = readDepoPromptStateFiles();
+    CHECK(promptState && promptState->promptTokens == 1500ULL && promptState->requestsInFlight == 8ULL);
+
     clearDepoKernelCounterFiles();
+    CHECK(!readDepoPromptStateFiles().has_value());
     CHECK(sumDepoTokenCountFiles() == 0ULL);
     CHECK(sumDepoKernelCountFiles() == 0ULL);
     CHECK(sumDepoPerGpuKernelCountFiles("0000-65-00") == 0ULL);

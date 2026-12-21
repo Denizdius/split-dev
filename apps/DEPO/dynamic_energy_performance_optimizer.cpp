@@ -229,7 +229,9 @@ int main (int argc, char *argv[])
         ("pair-check", "async only: before the execution phase, keep both GPUs at the lower cap when that scores better")
         ("perf-counter", po::value<std::string>()->default_value("kernels"),
             "work counter: kernels (CUPTI kernel launches), graphs (kernels plus the kernel nodes of each CUDA Graph launch), "
-            "or tokens (generated tokens from vLLM via profiling_injection/token_counter; no CUPTI injection)");
+            "or tokens (generated tokens from vLLM via profiling_injection/token_counter; no CUPTI injection)")
+        ("decode-only", "with --perf-counter tokens: test windows skip slices without new tokens (prefill), as the reference window does; "
+            "prefill is timed separately and counts towards --en-perf-limit");
 #endif
     po::variables_map optionsMap;
     const int appStart = findAppStart(argc, argv);
@@ -374,6 +376,15 @@ int main (int argc, char *argv[])
         }
         std::cout << "[DEPO] --clock-cap: searching SM clock caps. In power_log.csv the P_cap[W] column holds the clock cap in MHz.\n";
     }
+    if (optionsMap.count("decode-only") || eco->decodeOnlyRequestedInConfig())
+    {
+        if (!eco->enableDecodeOnlyWindows())
+        {
+            std::cerr << "[DEPO] --decode-only needs --perf-counter tokens.\n";
+            return 1;
+        }
+        std::cout << "[DEPO] --decode-only: test windows count only slices with new tokens; prefill is timed separately.\n";
+    }
     if (optionsMap.count("persistent-kernel"))
     {
         eco->enablePersistentKernelTrigger();
@@ -452,6 +463,7 @@ int main (int argc, char *argv[])
         unsetenv("DEPO_TOKEN_COUNTER");
         unsetenv("DEPO_COUNTER_DIR");
         unsetenv("DEPO_TOKEN_FLUSH_MS");
+        unsetenv("DEPO_PROMPT_STATE");
     }
 #endif
 

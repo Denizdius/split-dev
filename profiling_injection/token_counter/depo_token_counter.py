@@ -11,6 +11,10 @@ CUPTI injection's ``kernels_count.<pid>`` files.
 The patch is applied lazily, only when a process imports the output processor, so other Python
 processes (vLLM's EngineCore workers, helper scripts) pay nothing beyond loading this file.
 
+With ``DEPO_PROMPT_STATE=1`` (DEPO's decode-only windows) it also writes ``prompt_state.<pid>``:
+"<prompt tokens of requests that produced their first token> <requests in flight>". DEPO uses it to tell
+prefill (requests in flight, no new tokens) from idle time (no requests) and to measure prefill speed.
+
 Use it through ``sitecustomize.py`` next to this file (DEPO puts this directory on ``PYTHONPATH`` and
 sets ``DEPO_TOKEN_COUNTER=1``), or call ``install()`` from your own launcher.
 """
@@ -22,6 +26,7 @@ import os
 import sys
 import threading
 import time
+import weakref
 
 TARGET_MODULE = "vllm.v1.engine.output_processor"
 
@@ -31,6 +36,9 @@ _writer_started = False
 _patched = False
 _counter_dir = None
 _flush_s = 0.05
+_prompt_state = False
+_prompt_tokens = 0
+_processors = weakref.WeakSet()
 
 
 def generated_tokens():
@@ -55,15 +63,28 @@ def _counter_path():
     return os.path.join(_counter_dir, "tokens_count.%d" % os.getpid())
 
 
+def _prompt_state_text():
+    in_flight = sum(len(p.request_states) for p in list(_processors))
+    return "%d %d" % (_prompt_tokens, in_flight)
+
+
 def _flush():
     _write_atomic(_counter_path(), _count)
 
 
 def _writer_loop():
     last = -1
+    last_state = None
     while True:
         time.sleep(_flush_s)
         value = _count
+        if _prompt_state:
+            # Read after and written before the token count, so whoever sees new tokens
+            # also sees the prompt tokens that led to them.
+            state = _prompt_state_text()
+            if state != last_state:
+                _write_atomic(os.path.join(_counter_dir, "prompt_state.%d" % os.getpid()), state)
+                last_state = state
         if value != last:
             _write_atomic(_counter_path(), value)
             last = value
@@ -77,6 +98,31 @@ def _start_writer():
         _writer_started = True
     threading.Thread(target=_writer_loop, name="depo-token-counter", daemon=True).start()
     atexit.register(_flush)
+
+
+def _count_finished_prefills(processor, outputs):
+    global _prompt_tokens
+    for out in outputs:
+        if out.new_token_ids:
+            state = processor.request_states.get(out.request_id)
+            if state is not None and state.is_prefilling:
+                _prompt_tokens += state.prompt_len
+
+
+def _track_prompts(cls):
+    """Follow every OutputProcessor from its creation, so requests are seen before the first token."""
+    original_init = cls.__init__
+
+    def __init__(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        if hasattr(self, "request_states"):
+            _processors.add(self)
+            _start_writer()
+        else:
+            sys.stderr.write("[depo_token_counter] OutputProcessor has no request_states; prefill is not timed\n")
+
+    __init__.__wrapped__ = original_init
+    cls.__init__ = __init__
 
 
 def _patch(module):
@@ -95,6 +141,8 @@ def _patch(module):
             ids = out.new_token_ids
             if ids:
                 n += len(ids)
+        if n and self in _processors:
+            _count_finished_prefills(self, engine_core_outputs)
         if n:
             # Only the thread running the engine loop calls this, so a plain += is enough;
             # the writer thread only reads the int.
@@ -105,6 +153,8 @@ def _patch(module):
 
     process_outputs.__wrapped__ = original
     cls.process_outputs = process_outputs
+    if _prompt_state:
+        _track_prompts(cls)
     _patched = True
     sys.stderr.write("[depo_token_counter] counting generated tokens in pid %d -> %s\n" % (os.getpid(), _counter_path()))
 
@@ -137,7 +187,8 @@ class _Finder(importlib.abc.MetaPathFinder):
 
 def install(counter_dir=None, flush_ms=None):
     """Count generated tokens in this process once vLLM's output processor is imported."""
-    global _counter_dir, _flush_s
+    global _counter_dir, _flush_s, _prompt_state
+    _prompt_state = os.environ.get("DEPO_PROMPT_STATE") == "1"
     _counter_dir = counter_dir or os.environ.get("DEPO_COUNTER_DIR") or os.getcwd()
     ms = flush_ms if flush_ms is not None else os.environ.get("DEPO_TOKEN_FLUSH_MS", "50")
     try:

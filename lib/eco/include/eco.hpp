@@ -102,6 +102,10 @@ class Eco
     // Clock-cap mode: search SM clock caps (MHz) instead of power caps. False if the device can't.
     bool enableClockCap() { return device_->enableClockCapMode(); }
     bool clockCapRequestedInConfig() const { return cfg_.clockCap_ != 0; }
+    // Decode-only windows: test windows skip 0-token slices like the reference window does.
+    // False unless the work counter is generated tokens (--perf-counter tokens).
+    bool enableDecodeOnlyWindows();
+    bool decodeOnlyRequestedInConfig() const { return cfg_.decodeOnlyWindows_ != 0; }
     bool isClockCapMode() const { return device_->isClockCapMode(); }
     // Call first thing in main(), before any thread is created: blocks SIGINT/SIGTERM
     // in the calling thread (inherited by later threads) so only the watcher sees them.
