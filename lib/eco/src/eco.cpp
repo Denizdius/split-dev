@@ -377,6 +377,15 @@ bool Eco::enableDecodeOnlyWindows()
     return true;
 }
 
+bool Eco::enablePowerSettle(double seconds)
+{
+    auto options = device_->decodeWindowOptions();
+    if (!options.enabled || !(seconds >= 0.0) || seconds * 1000.0 >= cfg_.msTestPhasePeriod_) return false;
+    options.powerSettleSec = seconds;
+    device_->setDecodeWindowOptions(options);
+    return true;
+}
+
 bool Eco::enableLoadCorrectedSpeed()
 {
     auto options = device_->decodeWindowOptions();
@@ -879,6 +888,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                     {
                         // Prefill ran at the sustained clock, also when clockSearchMaxMHz fixes a different top.
                         referenceRun.fullPrefillSpeedCap_ = sustained > 0 ? sustained : device_->getMaxSmClockMHz().value_or(0);
+                        if (loadModel) loadModel->setFullSpeedClock(referenceRun.fullPrefillSpeedCap_);
                     }
                     if (device_->usesIndependentSubdevicePowerCaps())
                     {

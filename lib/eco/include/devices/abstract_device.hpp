@@ -39,6 +39,9 @@ struct DecodeWindowOptions
     double minRelativeDecodeSpeed {0.0};
     /// Give up on a window after this much 0-token time; 0 = 4 windows, at least 15 s.
     double maxSkipSec {0.0};
+    /// Take the window's power only from slices this long after it opened: the power reading is an average
+    /// over the past and still shows the cap before it. 0 = all slices, also when none is late enough.
+    double powerSettleSec {0.0};
     /// Load-corrected speed (DEPO --load-corrected): record decode steps and learn from every window. Null = off.
     std::shared_ptr<StepLoadModel> loadModel;
     /// Performance limit: what is known about prefill, updated by every test window. Null = off.

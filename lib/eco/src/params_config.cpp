@@ -153,6 +153,10 @@ void ParamsConfig::loadConfig()
     {
         decodeOnlyPrefillWaitSec_ = config["decodeOnlyPrefillWaitSec"].as<double>();
     }
+    if (config["powerSettleSec"])
+    {
+        powerSettleSec_ = config["powerSettleSec"].as<double>();
+    }
     if (config["loadCorrectedSpeed"])
     {
         loadCorrectedSpeed_ = config["loadCorrectedSpeed"].as<int>();

@@ -105,6 +105,11 @@ class Eco
     // Decode-only windows: test windows skip 0-token slices like the reference window does.
     // False unless the work counter is generated tokens (--perf-counter tokens).
     bool enableDecodeOnlyWindows();
+    // Take the power of decode-only windows only from this long after they open. False unless
+    // decode-only windows are on and longer than that.
+    bool enablePowerSettle(double seconds);
+    double powerSettleInConfig() const { return cfg_.powerSettleSec_; }
+
     // Score windows on load-corrected step time. False unless decode-only windows are on.
     bool enableLoadCorrectedSpeed();
     bool loadCorrectedRequestedInConfig() const { return cfg_.loadCorrectedSpeed_ != 0; }

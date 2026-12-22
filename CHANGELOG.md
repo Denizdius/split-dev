@@ -9,7 +9,8 @@ see the versioning policy in the README.
 
 - DEPO `--clock-cap` (config `clockCap`): searches SM clock caps instead of power caps on one NVIDIA GPU, from the measured sustained clock down to `clockSearchMinPercent` (default 60%) of the max clock; `clockSearchMaxMHz` and `keepCapBandMHz` config keys.
 - DEPO `--decode-only` (config `decodeOnlyWindows`, needs `--perf-counter tokens`): test windows skip 0-token slices as the reference window does, prefill is timed separately from vLLM's engine steps, and `--en-perf-limit` is judged on decode and prefill together; `decodeOnlyPrefillWaitSec` config key.
-- DEPO `--load-corrected` (config `loadCorrectedSpeed`, needs `--decode-only`): scores speed and energy on decode step time corrected for the number of running requests, learned during each search.
+- DEPO `--load-corrected` (config `loadCorrectedSpeed`, needs `--decode-only`): scores speed and energy on decode step time corrected for the number of running requests, learned during each search. With clock caps the correction is fitted across all windows of a search, together with the effect of the clock.
+- DEPO `--power-settle <seconds>` (config `powerSettleSec`, needs `--decode-only`): leaves out the power readings right after a cap change, which still show the previous cap.
 - Initial hardware support matrix, including implementation and test coverage notes.
 - Added a CPU-only build mode that does not require CUDA or XPU libraries.
 - DEPO multi-GPU NVIDIA support: `--gpu 0,1,...` builds a `MultiCudaDevice` that applies one shared power cap to all listed GPUs and sums their power.

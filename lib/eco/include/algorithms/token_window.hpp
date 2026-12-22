@@ -61,6 +61,7 @@ class TokenWindow
         }
 
         const auto slice = takeSlice();
+        sinceOpenSeconds_ += slice.periodInSeconds_;
         // Steps from before the window, or from while the new cap took effect, end in the first slice.
         if (options.loadModel && !hasStepBaseline_)
         {
@@ -74,6 +75,11 @@ class TokenWindow
           if (onActiveSlice) onActiveSlice();
           accumulate(active_, hasActive_, slice);
           activeUs += pauseUs_;
+          if (options.powerSettleSec > 0.0 && sinceOpenSeconds_ > options.powerSettleSec)
+          {
+            settledJoules_ += slice.energyInJoules_;
+            settledSeconds_ += slice.periodInSeconds_;
+          }
         }
         else
         {
@@ -90,11 +96,16 @@ class TokenWindow
         result.prefillPromptTokens_ = prefilledTokens();
         result.prefillSeconds_ = promptState_->prefillSeconds - prefillBaseline_.prefillSeconds;
       }
+      if (hasActive_ && settledSeconds_ > 0.0)
+      {
+        result.averageCorePowerInWatts_ = settledJoules_ / settledSeconds_;
+        result.energyInJoules_ = result.averageCorePowerInWatts_ * result.periodInSeconds_;
+      }
       result.promptTokensPerToken_ = promptTokensPerToken();
       if (options.loadModel)
       {
         result.decodeSteps_ = decodeStepsSince(stepBaseline_, deviceState_.getDevice()->getDecodeSteps());
-        options.loadModel->addWindow(result.decodeSteps_);
+        options.loadModel->addWindow(result.decodeSteps_, result.appliedPowerCapInWatts_);
       }
       return result;
     }
@@ -109,10 +120,11 @@ class TokenWindow
         requests += running * group.count;
       }
       const auto corrected = model.correct(result, reference);
+      const double referenceLoad = model.averageLoad(reference.decodeSteps_);
       std::ostringstream oss;
       oss << std::fixed << std::setprecision(0) << steps << " steps, " << std::setprecision(1)
-          << (steps > 0.0 ? requests / steps : 0.0) << " running on average, rho " << std::setprecision(4) << model.rho()
-          << std::setprecision(3) << "; decode speed vs reference: corrected "
+          << (steps > 0.0 ? requests / steps : 0.0) << " running on average, load vs reference " << std::setprecision(3)
+          << (referenceLoad > 0.0 ? model.averageLoad(result.decodeSteps_) / referenceLoad : 1.0) << "; decode speed vs reference: corrected "
           << corrected.getInstrPerSecond() / reference.getInstrPerSecond()
           << ", tokens/s " << result.getInstrPerSecond() / reference.getInstrPerSecond()
           << "; energy per work vs reference: corrected "
@@ -207,6 +219,8 @@ class TokenWindow
     bool hasActive_ {false}, hasAll_ {false};
     double skippedUs_ {0.0};
     double idleSeconds_ {0.0};
+    double sinceOpenSeconds_ {0.0};
+    double settledJoules_ {0.0}, settledSeconds_ {0.0}; // slices with tokens after powerSettleSec
 
     DecodeSteps stepBaseline_;
     bool hasStepBaseline_ {false};

@@ -296,6 +296,35 @@ int main()
         CHECK(correct.loadModel->windowCount() == 1);
     }
 
+    // The power reading is an average over the past, so a window opens with the power of the cap before it.
+    // With powerSettleSec only the later slices set the power; tokens and time still come from all of them.
+    {
+        class LaggingPower : public BatchDevice
+        {
+          public:
+            using BatchDevice::BatchDevice;
+            void setPowerLimitInMicroWatts(unsigned long v) override { BatchDevice::setPowerLimitInMicroWatts(v); changed_ = std::chrono::steady_clock::now(); }
+            double getCurrentPowerInWatts(std::optional<Domain>) const override
+            {
+                return std::chrono::duration<double>(std::chrono::steady_clock::now() - changed_).count() < 0.25 ? 250.0 : 150.0;
+            }
+          private:
+            std::chrono::steady_clock::time_point changed_;
+        };
+        auto lagging = measure(std::make_shared<LaggingPower>(full, full, 0.0), on, 150000000UL, 500, anyReference);
+        CHECK(lagging.averageCorePowerInWatts_ > 170.0);
+        DecodeWindowOptions settle = on;
+        settle.powerSettleSec = 0.3;
+        auto r = measure(std::make_shared<LaggingPower>(full, full, 0.0), settle, 150000000UL, 500, anyReference);
+        CHECK(near(r.averageCorePowerInWatts_, 150.0, 0.02));
+        CHECK(near(r.energyInJoules_, 150.0 * r.periodInSeconds_, 0.02));
+        CHECK(near(r.getInstrPerSecond(), DECODE_RATE, 0.08));
+        // Not one slice is late enough: all of them count.
+        settle.powerSettleSec = 30.0;
+        auto none = measure(std::make_shared<LaggingPower>(full, full, 0.0), settle, 150000000UL, 100, anyReference);
+        CHECK(near(none.averageCorePowerInWatts_, 250.0, 0.02));
+    }
+
     // The app stops producing tokens: the window ends instead of waiting forever.
     {
         auto dev = std::make_shared<BatchDevice>(full, full, 0.0);
