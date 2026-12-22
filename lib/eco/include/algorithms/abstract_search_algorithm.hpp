@@ -104,6 +104,7 @@ class SearchAlgorithm
             decodeOnly.minRelativeDecodeSpeed * reference.getInstrPerSecond(),
             procStatus,
             childProcID);
+          if (decodeOnly.prefill) decodeOnly.prefill->addTestWindow(sample, reference.fullPrefillSpeedCap_);
           std::cout << "# Decode-only window: " << window.summary(sample) << "\n";
           if (decodeOnly.loadModel)
           {

@@ -198,7 +198,7 @@ int main()
 
     // The reference pools prefill over all uncapped time, so one odd reading cannot decide.
     {
-        ReferencePrefill pool(false);
+        ReferencePrefill pool;
         auto state = [](double tokens, double seconds) {
             DepoPromptState s;
             s.promptTokens = static_cast<unsigned long long>(tokens);
@@ -232,11 +232,55 @@ int main()
         auto keptUnseen = withPrefill(0, 0.0);
         pool.apply(keptUnseen, state(1000000, 60.0), false);
         CHECK(near(keptUnseen.getPromptTokensPerSecond(), 40000.0, 1e-9));
-        // With clock caps the criterion scales the uncapped speed itself.
-        ReferencePrefill clockPool(true);
+
+        // Test windows with clock caps: 1.25 s at 80% of the full-speed clock is 1 s at full speed.
+        ReferencePrefill clockPool;
         clockPool.apply(first, state(100000, 2.0), true);
-        clockPool.apply(kept, state(1000000, 60.0), false);
-        CHECK(near(kept.getPromptTokensPerSecond(), 50000.0, 1e-9));
+        auto capped = withPrefill(50000, 1.25);
+        capped.appliedPowerCapInWatts_ = 1600.0;
+        clockPool.addTestWindow(capped, 2000.0);
+        CHECK(near(clockPool.promptTokensPerSecond(), 50000.0, 1e-9));
+        // With power caps the uncapped time is unknown.
+        capped.prefillSeconds_ = 9.0;
+        clockPool.addTestWindow(capped, 0.0);
+        CHECK(near(clockPool.promptTokensPerSecond(), 50000.0, 1e-9));
+    }
+
+    // Early in a batch, only short answers have finished: all tokens so far are the better estimate.
+    {
+        class EarlyBatch : public BatchDevice
+        {
+          public:
+            using BatchDevice::BatchDevice;
+            std::optional<DepoPromptState> getPromptState() const override
+            {
+                return DepoPromptState {8000, 7, 0.1, 1000, 10}; // finished: 100 prompt tokens per token
+            }
+        };
+        auto r = measure(std::make_shared<EarlyBatch>(full, full, 0.0), on, 200000000UL, 200, anyReference);
+        CHECK(r.promptTokensPerToken_ > 0.0);
+        CHECK(r.promptTokensPerToken_ < 1.0); // 8000 prompt tokens, about 20000 generated
+    }
+
+    // The limit follows the latest estimate. The reference window ended early in the first batch and saw far
+    // too many prompt tokens per generated token, which made prefill look like most of the work.
+    {
+        auto reference = PowAndPerfResult(1000.0, 1.0, 2000.0, 200.0, 200.0, 0.0, 0.0);
+        reference.prefillPromptTokens_ = 40000.0;
+        reference.prefillSeconds_ = 1.0;
+        reference.promptTokensPerToken_ = 100.0; // prefill 71% of the time; really 13, 25%
+        reference.fullPrefillSpeedCap_ = 2000.0;
+        auto pool = std::make_shared<ReferencePrefill>();
+        pool->apply(reference, std::nullopt, true);
+        OptimizationCriterion limit(TargetMetric::MIN_E_WITH_PERF_LIMIT, 0.05);
+        limit.setPrefill(pool);
+        const PowAndPerfResult candidate(990.0, 1.0, 1700.0, 150.0, 150.0, 0.0, 0.0); // 85% clock, decode 1% slower
+        CHECK(!limit.isFeasible(candidate, reference));
+        auto later = candidate;
+        later.promptTokensPerToken_ = 13.0;
+        pool->addTestWindow(later, reference.fullPrefillSpeedCap_);
+        CHECK(limit.isFeasible(candidate, reference));
+        CHECK(near(limit.speed(candidate, reference) / limit.speed(reference, reference), 0.950, 0.005));
     }
 
     // Load correction: each window takes only its own steps, and adds them to the shared model.

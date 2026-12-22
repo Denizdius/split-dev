@@ -185,17 +185,17 @@ class TokenWindow
         ? static_cast<double>(promptState_->promptTokens - prefillBaseline_.promptTokens) : 0.0;
     }
 
-    // Finished requests only, because unfinished ones still have tokens to come. Before any has
-    // finished, all tokens so far: that overestimates the share of prefill, never hides it.
+    // All prompts over all tokens so far is too high while requests are unfinished: their tokens are
+    // still to come. Finished requests alone are too high early in a batch: short answers finish first.
+    // So the lower of the two is the closer one.
     double promptTokensPerToken() const
     {
       if (!promptState_) return 0.0;
-      if (promptState_->finishedTokens > 0)
-      {
-        return static_cast<double>(promptState_->finishedPromptTokens) / promptState_->finishedTokens;
-      }
       const double tokens = static_cast<double>(deviceState_.getDevice()->getPerfCounter());
-      return tokens > 0.0 ? promptState_->promptTokens / tokens : 0.0;
+      const double soFar = tokens > 0.0 ? promptState_->promptTokens / tokens : 0.0;
+      if (promptState_->finishedTokens == 0) return soFar;
+      const double finished = static_cast<double>(promptState_->finishedPromptTokens) / promptState_->finishedTokens;
+      return soFar > 0.0 ? std::min(soFar, finished) : finished;
     }
 
     DeviceStateAccumulator& deviceState_;

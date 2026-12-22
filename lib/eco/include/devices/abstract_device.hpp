@@ -24,6 +24,7 @@
 #include <cpucounters.h>
 #include "eco_constants.hpp"
 #include "devices/kernel_counter.hpp"
+#include "reference_prefill.hpp"
 #include "step_load_model.hpp"
 
 /// Decode-only windows (DEPO --decode-only): how the reference and test windows treat 0-token slices.
@@ -40,6 +41,8 @@ struct DecodeWindowOptions
     double maxSkipSec {0.0};
     /// Load-corrected speed (DEPO --load-corrected): record decode steps and learn from every window. Null = off.
     std::shared_ptr<StepLoadModel> loadModel;
+    /// Performance limit: what is known about prefill, updated by every test window. Null = off.
+    std::shared_ptr<ReferencePrefill> prefill;
 };
 
 class Device

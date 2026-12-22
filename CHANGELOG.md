@@ -36,6 +36,8 @@ see the versioning policy in the README.
 
 ### Fixed
 
+- `--keep-cap`: the reference window of every later search runs uncapped again. It ran at the kept cap, so `--en-perf-limit` allowed the performance loss once more in every search, and `--eds` drifted down too. With `--async`, the other GPUs still keep their caps during each GPU's reference window.
+- `--decode-only` with `--en-perf-limit`: prompt tokens per generated token are no longer overestimated when the search starts inside the first batch, and prefill speed is scaled from the measured sustained clock also when `clockSearchMaxMHz` is set.
 - Linear search and GSS keep their micro-unit values in 64-bit integers, so ranges above about 2147 units (MHz in clock-cap mode) no longer overflow.
 - Fixed several worker processes overwriting one `kernels_count` file: the CUPTI injection now writes `kernels_count.<pid>` per process and DEPO sums them.
 - Updated the README to refer to the actual `config.yaml` configuration file.
