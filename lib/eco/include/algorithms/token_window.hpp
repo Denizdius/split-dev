@@ -12,6 +12,7 @@
 #include "device_state.hpp"
 #include "logging/both_stream.hpp"
 #include "logging/log.hpp"
+#include "settled_power.hpp"
 #include "trigger.hpp"
 
 // A measurement window that leaves out slices (power samples) without new tokens.
@@ -39,6 +40,8 @@ class TokenWindow
       int childProcID,
       const std::function<void()>& onActiveSlice = {})
     {
+      SettledPower settledPower(deviceState_.getDevice()->powerSettleSeconds());
+      windowUs = settledPower.windowUs(windowUs);
       const double maxSkipUs = options.maxSkipSec > 0.0
         ? options.maxSkipSec * 1e6
         : std::max(windowUs * 4.0, 15e6);
@@ -61,7 +64,6 @@ class TokenWindow
         }
 
         const auto slice = takeSlice();
-        sinceOpenSeconds_ += slice.periodInSeconds_;
         // Steps from before the window, or from while the new cap took effect, end in the first slice.
         if (options.loadModel && !hasStepBaseline_)
         {
@@ -69,17 +71,13 @@ class TokenWindow
           hasStepBaseline_ = true;
         }
         const bool hasTokens = slice.instructionsCount_ > 0.0;
+        settledPower.add(slice, hasTokens);
         if (options.enabled) trackPrefill(slice, hasTokens);
         if (hasTokens)
         {
           if (onActiveSlice) onActiveSlice();
           accumulate(active_, hasActive_, slice);
           activeUs += pauseUs_;
-          if (options.powerSettleSec > 0.0 && sinceOpenSeconds_ > options.powerSettleSec)
-          {
-            settledJoules_ += slice.energyInJoules_;
-            settledSeconds_ += slice.periodInSeconds_;
-          }
         }
         else
         {
@@ -96,11 +94,7 @@ class TokenWindow
         result.prefillPromptTokens_ = prefilledTokens();
         result.prefillSeconds_ = promptState_->prefillSeconds - prefillBaseline_.prefillSeconds;
       }
-      if (hasActive_ && settledSeconds_ > 0.0)
-      {
-        result.averageCorePowerInWatts_ = settledJoules_ / settledSeconds_;
-        result.energyInJoules_ = result.averageCorePowerInWatts_ * result.periodInSeconds_;
-      }
+      if (hasActive_) settledPower.apply(result);
       result.promptTokensPerToken_ = promptTokensPerToken();
       if (options.loadModel)
       {
@@ -219,8 +213,6 @@ class TokenWindow
     bool hasActive_ {false}, hasAll_ {false};
     double skippedUs_ {0.0};
     double idleSeconds_ {0.0};
-    double sinceOpenSeconds_ {0.0};
-    double settledJoules_ {0.0}, settledSeconds_ {0.0}; // slices with tokens after powerSettleSec
 
     DecodeSteps stepBaseline_;
     bool hasStepBaseline_ {false};

@@ -24,7 +24,6 @@ clockSearchStopMHz: 0     # clock-cap mode: fixed MHz stop width used only when 
 keepCapBandMHz: 150        # clock-cap mode with --keep-cap: later searches stay within this many MHz of the kept clock cap
 decodeOnlyWindows: 0       # 1 = test windows skip slices without new tokens and prefill is timed separately, same as DEPO --decode-only (needs --perf-counter tokens)
 decodeOnlyPrefillWaitSec: 0 # decode-only windows with --en-perf-limit and power caps: extend a test window by up to this many seconds until one complete prefill is timed (longer search); 0 = never, a window without one assumes prefill slowed as much as decode; not used with clockCap, where prefill follows the clock
-powerSettleSec: 0          # decode-only windows: take power only from this many seconds after a window opens, same as DEPO --power-settle; NVML averages power over about 1 s on recent GPUs, so earlier readings still show the previous cap (try 1.5); 0 = off
 loadCorrectedSpeed: 0      # 1 = score speed and energy on decode step time corrected for the number of running requests, same as DEPO --load-corrected (needs decode-only windows)
 persistentKernelMaxWaitSec: 300  # with --persistent-kernel: warn and start tuning anyway after this many seconds without sustained kernel activity; 0 = wait forever
 tuningStartPowerRiseW: 5   # immediate mode (doWaitPhase: 0) fallback: start tuning when the trigger GPU's power (GPU0 on multi-GPU) rises this many watts above its first sample

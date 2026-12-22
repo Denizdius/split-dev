@@ -49,9 +49,12 @@ class SearchAlgorithm
       Logger& logger)
     {
       auto pauseInMicroSeconds = powerSamplingPeriodInMilliSeconds * 1000;
+      SettledPower settledPower(deviceState.getDevice()->powerSettleSeconds());
+      tuningTimeWindowInMicroSeconds = settledPower.windowUs(tuningTimeWindowInMicroSeconds);
       usleep(pauseInMicroSeconds);
       deviceState.sample();
       auto resultAccumulator = deviceState.getCurrentPowerAndPerf();
+      settledPower.add(resultAccumulator);
 
       while (tuningTimeWindowInMicroSeconds > pauseInMicroSeconds)
       {
@@ -60,12 +63,14 @@ class SearchAlgorithm
         auto tmp = deviceState.getCurrentPowerAndPerf(trigger);
         logger.logPowerLogLine(deviceState, tmp);
         resultAccumulator += tmp;
+        settledPower.add(tmp);
         tuningTimeWindowInMicroSeconds -= pauseInMicroSeconds;
 
         updateChildStatus(childProcID, procStatus);
         if (!procStatus) break;
       }
 
+      settledPower.apply(resultAccumulator);
       return resultAccumulator;
     }
 

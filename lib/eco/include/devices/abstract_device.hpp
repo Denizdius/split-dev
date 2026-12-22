@@ -39,9 +39,6 @@ struct DecodeWindowOptions
     double minRelativeDecodeSpeed {0.0};
     /// Give up on a window after this much 0-token time; 0 = 4 windows, at least 15 s.
     double maxSkipSec {0.0};
-    /// Take the window's power only from slices this long after it opened: the power reading is an average
-    /// over the past and still shows the cap before it. 0 = all slices, also when none is late enough.
-    double powerSettleSec {0.0};
     /// Load-corrected speed (DEPO --load-corrected): record decode steps and learn from every window. Null = off.
     std::shared_ptr<StepLoadModel> loadModel;
     /// Performance limit: what is known about prefill, updated by every test window. Null = off.
@@ -93,6 +90,10 @@ public:
     // so the search algorithms run unchanged. Returns false if the device cannot do it.
     virtual bool enableClockCapMode() { return false; }
     virtual bool isClockCapMode() const { return false; }
+    /// How long after a cap change the power reading still shows the cap before it (see SettledPower).
+    /// Clock caps: 1.5 s, chosen from tests on an RTX 4070 Ti and a 5070 Ti; 1 s was too short.
+    /// Power caps: none, the reading followed within one refresh (RTX 4070 Ti).
+    virtual double powerSettleSeconds() const { return isClockCapMode() ? 1.5 : 0.0; }
     /// Current SM clock (MHz), if the device reports one.
     virtual std::optional<unsigned> getCurrentSmClockMHz() const { return std::nullopt; }
     /// Highest SM clock the device can run (max boost, MHz), if the device reports one.

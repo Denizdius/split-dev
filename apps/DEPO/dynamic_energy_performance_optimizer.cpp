@@ -149,7 +149,7 @@ int findAppStart(int argc, char* argv[])
             return idx + 1 <= argc ? idx + 1 : argc;
         }
         // options that take a separate value
-        idx += (arg == "--gpu" || arg == "--max-perf-loss" || arg == "--perf-counter" || arg == "--power-settle") ? 2 : 1;
+        idx += (arg == "--gpu" || arg == "--max-perf-loss" || arg == "--perf-counter") ? 2 : 1;
     }
     return idx < argc ? idx : argc;
 }
@@ -232,8 +232,6 @@ int main (int argc, char *argv[])
             "or tokens (generated tokens from vLLM via profiling_injection/token_counter; no CUPTI injection)")
         ("decode-only", "with --perf-counter tokens: test windows skip slices without new tokens (prefill), as the reference window does; "
             "prefill is timed separately and counts towards --en-perf-limit")
-        ("power-settle", po::value<double>(), "with --decode-only: take a window's power only from this many seconds after it opens, "
-            "when the averaged power reading no longer shows the previous cap (e.g. 1.5)")
         ("load-corrected", "with --decode-only: score speed and energy on decode step time corrected for the number of running requests, "
             "instead of tokens per second");
 #endif
@@ -378,7 +376,8 @@ int main (int argc, char *argv[])
             std::cerr << "[DEPO] --clock-cap needs an NVIDIA GPU (--gpu N) whose SM clock can be capped (root).\n";
             return 1;
         }
-        std::cout << "[DEPO] --clock-cap: searching SM clock caps. In power_log.csv the P_cap[W] column holds the clock cap in MHz.\n";
+        std::cout << "[DEPO] --clock-cap: searching SM clock caps. In power_log.csv the P_cap[W] column holds the clock cap in MHz. "
+                     "Search windows skip the power readings of their first 1.5 s and last at least 2 s.\n";
     }
     if (optionsMap.count("decode-only") || eco->decodeOnlyRequestedInConfig())
     {
@@ -388,17 +387,6 @@ int main (int argc, char *argv[])
             return 1;
         }
         std::cout << "[DEPO] --decode-only: test windows count only slices with new tokens; prefill is timed separately.\n";
-    }
-    const double powerSettle = optionsMap.count("power-settle")
-        ? optionsMap["power-settle"].as<double>() : eco->powerSettleInConfig();
-    if (powerSettle != 0.0)
-    {
-        if (!eco->enablePowerSettle(powerSettle))
-        {
-            std::cerr << "[DEPO] --power-settle needs --decode-only and a time of at least 0 s and below msTestPhasePeriod.\n";
-            return 1;
-        }
-        std::cout << "[DEPO] --power-settle: power is taken from " << powerSettle << " s after each window opens.\n";
     }
     if (optionsMap.count("load-corrected") || eco->loadCorrectedRequestedInConfig())
     {

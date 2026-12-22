@@ -105,11 +105,6 @@ class Eco
     // Decode-only windows: test windows skip 0-token slices like the reference window does.
     // False unless the work counter is generated tokens (--perf-counter tokens).
     bool enableDecodeOnlyWindows();
-    // Take the power of decode-only windows only from this long after they open. False unless
-    // decode-only windows are on and longer than that.
-    bool enablePowerSettle(double seconds);
-    double powerSettleInConfig() const { return cfg_.powerSettleSec_; }
-
     // Score windows on load-corrected step time. False unless decode-only windows are on.
     bool enableLoadCorrectedSpeed();
     bool loadCorrectedRequestedInConfig() const { return cfg_.loadCorrectedSpeed_ != 0; }
@@ -148,7 +143,7 @@ class Eco
     std::vector<int> prepareListOfPowerCapsInMicroWatts(/*Domain = PowerCapDomain::PKG*/);
     void singleAppRunAndPowerSample(char* const*);
     FinalPowerAndPerfResult multipleAppRunAndPowerSample(char* const*, int, std::optional<std::reference_wrapper<std::stringstream>> = std::nullopt);
-    PowAndPerfResult checkPowerAndPerformance(int);
+    PowAndPerfResult checkPowerAndPerformance(int usPeriod, double powerSettleSeconds = 0.0);
     PowAndPerfResult measureReferenceWindow(int usPeriod, pid_t childPid, int& procStatus);
     void reportResult(double = 0.0, double = 0.0);
     void waitForTuningTrigger(int&, int);

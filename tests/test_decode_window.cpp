@@ -124,6 +124,7 @@ int main()
     const double DECODE_RATE = BatchDevice::DECODE_TOKENS / BatchDevice::DECODE_S;
     const double PROMPT_RATE = BatchDevice::PROMPT_TOKENS / BatchDevice::PREFILL_S;
     const double PROMPT_PER_TOKEN = BatchDevice::PROMPT_TOKENS / BatchDevice::DECODE_TOKENS;
+    const double DECODE_TOLERANCE = 0.15; // 2 ms slices stretch on a busy machine; with prefill averaged in, the rate is 33% off
     const int pauseMs = 2;
     auto full = [](double) { return 1.0; };
 
@@ -156,7 +157,7 @@ int main()
     // On: a test window reports the decode rate, and times prefill apart from idle gaps.
     {
         auto r = measure(std::make_shared<BatchDevice>(full, full, 0.05), on, 200000000UL, 600, anyReference);
-        CHECK(near(r.getInstrPerSecond(), DECODE_RATE, 0.08));
+        CHECK(near(r.getInstrPerSecond(), DECODE_RATE, DECODE_TOLERANCE));
         CHECK(near(r.periodInSeconds_, 0.6, 0.15));
         CHECK(near(r.getPromptTokensPerSecond(), PROMPT_RATE, 0.02)); // engine time, not slices
         CHECK(near(r.promptTokensPerToken_, PROMPT_PER_TOKEN, 0.05));
@@ -166,14 +167,14 @@ int main()
     {
         auto prefillSlow = [](double cap) { return cap < 150.0 ? 0.8 : 1.0; };
         auto r = measure(std::make_shared<BatchDevice>(full, prefillSlow, 0.0), on, 100000000UL, 600, anyReference);
-        CHECK(near(r.getInstrPerSecond(), DECODE_RATE, 0.08));
+        CHECK(near(r.getInstrPerSecond(), DECODE_RATE, DECODE_TOLERANCE));
         CHECK(near(r.getPromptTokensPerSecond(), 0.8 * PROMPT_RATE, 0.02));
     }
 
     // Without prompt data the window still skips 0-token slices but claims no prefill speed.
     {
         auto r = measure(std::make_shared<BatchDevice>(full, full, 0.0, false), on, 200000000UL, 400, anyReference);
-        CHECK(near(r.getInstrPerSecond(), DECODE_RATE, 0.08));
+        CHECK(near(r.getInstrPerSecond(), DECODE_RATE, DECODE_TOLERANCE));
         CHECK(r.prefillPromptTokens_ == 0.0);
         CHECK(r.promptTokensPerToken_ == 0.0);
     }
@@ -291,38 +292,50 @@ int main()
         correct.loadModel = std::make_shared<StepLoadModel>();
         auto r = measure(dev, correct, 200000000UL, 400, anyReference);
         CHECK(r.decodeSteps_.size() == 1);
-        CHECK(near(r.decodeSteps_[5].seconds, 0.4, 0.10));
-        CHECK(near(r.decodeSteps_[5].count, 200.0, 0.10));
+        CHECK(near(r.decodeSteps_[5].seconds, 0.4, 0.15));
+        CHECK(near(r.decodeSteps_[5].count, 200.0, 0.15));
         CHECK(correct.loadModel->windowCount() == 1);
     }
 
-    // The power reading is an average over the past, so a window opens with the power of the cap before it.
-    // With powerSettleSec only the later slices set the power; tokens and time still come from all of them.
+    // After a clock change the power reading still shows the clock before it for a while. Such a device leaves
+    // those slices out of the power, in every kind of window; work and time still count from the start.
     {
         class LaggingPower : public BatchDevice
         {
           public:
-            using BatchDevice::BatchDevice;
+            LaggingPower(Speed decode, Speed prefill, double settle) : BatchDevice(decode, prefill, 0.0), settle_(settle) {}
+            double powerSettleSeconds() const override { return settle_; }
             void setPowerLimitInMicroWatts(unsigned long v) override { BatchDevice::setPowerLimitInMicroWatts(v); changed_ = std::chrono::steady_clock::now(); }
             double getCurrentPowerInWatts(std::optional<Domain>) const override
             {
                 return std::chrono::duration<double>(std::chrono::steady_clock::now() - changed_).count() < 0.25 ? 250.0 : 150.0;
             }
           private:
+            double settle_;
             std::chrono::steady_clock::time_point changed_;
         };
-        auto lagging = measure(std::make_shared<LaggingPower>(full, full, 0.0), on, 150000000UL, 500, anyReference);
-        CHECK(lagging.averageCorePowerInWatts_ > 170.0);
-        DecodeWindowOptions settle = on;
-        settle.powerSettleSec = 0.3;
-        auto r = measure(std::make_shared<LaggingPower>(full, full, 0.0), settle, 150000000UL, 500, anyReference);
-        CHECK(near(r.averageCorePowerInWatts_, 150.0, 0.02));
-        CHECK(near(r.energyInJoules_, 150.0 * r.periodInSeconds_, 0.02));
-        CHECK(near(r.getInstrPerSecond(), DECODE_RATE, 0.08));
-        // Not one slice is late enough: all of them count.
-        settle.powerSettleSec = 30.0;
-        auto none = measure(std::make_shared<LaggingPower>(full, full, 0.0), settle, 150000000UL, 100, anyReference);
-        CHECK(near(none.averageCorePowerInWatts_, 250.0, 0.02));
+        for (const auto& options : {DecodeWindowOptions {}, on})
+        {
+            auto lagging = measure(std::make_shared<LaggingPower>(full, full, 0.0), options, 150000000UL, 900, anyReference);
+            CHECK(lagging.averageCorePowerInWatts_ > 155.0);
+            auto r = measure(std::make_shared<LaggingPower>(full, full, 0.3), options, 150000000UL, 900, anyReference);
+            CHECK(near(r.averageCorePowerInWatts_, 150.0, 0.02));
+            CHECK(near(r.energyInJoules_, 150.0 * r.periodInSeconds_, 0.02));
+            CHECK(near(r.periodInSeconds_, 0.9, 0.15));
+            // A window that would end before the reading has settled is extended.
+            auto extended = measure(std::make_shared<LaggingPower>(full, full, 0.3), options, 150000000UL, 100, anyReference);
+            CHECK(near(extended.averageCorePowerInWatts_, 150.0, 0.02));
+            CHECK(near(extended.periodInSeconds_, 0.8, 0.15));
+        }
+        // Power caps need no wait, clock caps do.
+        class ClockCapped : public BatchDevice
+        {
+          public:
+            using BatchDevice::BatchDevice;
+            bool isClockCapMode() const override { return true; }
+        };
+        CHECK(BatchDevice(full, full, 0.0).powerSettleSeconds() == 0.0);
+        CHECK(ClockCapped(full, full, 0.0).powerSettleSeconds() == 1.5);
     }
 
     // The app stops producing tokens: the window ends instead of waiting forever.

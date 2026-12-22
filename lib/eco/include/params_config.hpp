@@ -51,7 +51,6 @@ public:
     double clockSearchStopPercent_ {10.0}; // clock-cap mode: % of the search range where GSS stops (10 = 6 tests on every GPU); 0 = use clockSearchStopMHz or 1/25
     int decodeOnlyWindows_ {0}; // 1 = test windows skip 0-token slices and time prefill separately (same as DEPO --decode-only)
     double decodeOnlyPrefillWaitSec_ {0.0}; // decode-only with --en-perf-limit and power caps: extend a test window by up to this long to time one complete prefill; 0 = never
-    double powerSettleSec_ {0.0}; // decode-only windows: ignore power readings this long after a window opens (same as DEPO --power-settle); 0 = off
     int loadCorrectedSpeed_ {0}; // 1 = with decode-only windows, score speed and energy on step time corrected for running requests (same as DEPO --load-corrected)
     int keepCapBandMHz_ {150}; // clock-cap mode with --keep-cap: MHz either side of the kept clock cap
     int persistentKernelMaxWaitSec_ {300}; // --persistent-kernel: give up waiting for kernels after this long; 0 = wait forever

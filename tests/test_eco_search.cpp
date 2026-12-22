@@ -46,6 +46,7 @@ public:
     void triggerPowerApiSample() override {}
     bool enableClockCapMode() override { return true; }
     bool isClockCapMode() const override { return true; }
+    double powerSettleSeconds() const override { return 0.0; } // this device reports the power of the moment
     std::optional<unsigned> getCurrentSmClockMHz() const override { return static_cast<unsigned>(clock()); }
     std::optional<unsigned> getMaxSmClockMHz() const override { return MAX_MHZ; }
 

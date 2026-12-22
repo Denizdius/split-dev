@@ -305,8 +305,10 @@ void Eco::singleAppRunAndPowerSample(char* const* argv) {
     close(fd);
 }
 
-PowAndPerfResult Eco::checkPowerAndPerformance(int usPeriod)
+PowAndPerfResult Eco::checkPowerAndPerformance(int usPeriod, double powerSettleSeconds)
 {
+    SettledPower settledPower(powerSettleSeconds);
+    usPeriod = settledPower.windowUs(usPeriod);
     auto pause = cfg_.msPause_ * 1000;
     auto sampleClock = [this] {
         if (!collectClockSamples_) return;
@@ -316,6 +318,7 @@ PowAndPerfResult Eco::checkPowerAndPerformance(int usPeriod)
     devStateGlobal_.sample();
     sampleClock();
     auto resultAccumulator = devStateGlobal_.getCurrentPowerAndPerf(trigger_);
+    settledPower.add(resultAccumulator);
     while (usPeriod > pause){
         usleep(pause);
         devStateGlobal_.sample();
@@ -323,9 +326,11 @@ PowAndPerfResult Eco::checkPowerAndPerformance(int usPeriod)
         auto tmp = devStateGlobal_.getCurrentPowerAndPerf(trigger_);
         logger_.logPowerLogLine(devStateGlobal_, tmp);
         resultAccumulator += tmp;
+        settledPower.add(tmp);
         usPeriod -= pause;
     }
 
+    settledPower.apply(resultAccumulator);
     return resultAccumulator;
 }
 
@@ -333,7 +338,8 @@ PowAndPerfResult Eco::measureReferenceWindow(int usPeriod, pid_t childPid, int& 
 {
     if (depoPerfCounterSource() != DepoPerfCounterSource::TOKENS)
     {
-        return checkPowerAndPerformance(usPeriod);
+        // Uncapped before the first search, but later searches come from a capped phase.
+        return checkPowerAndPerformance(usPeriod, device_->powerSettleSeconds());
     }
 
     auto options = device_->decodeWindowOptions();
@@ -374,15 +380,6 @@ bool Eco::enableDecodeOnlyWindows()
     options.enabled = true;
     device_->setDecodeWindowOptions(options);
     setenv("DEPO_PROMPT_STATE", "1", 1); // read by the app's token counter
-    return true;
-}
-
-bool Eco::enablePowerSettle(double seconds)
-{
-    auto options = device_->decodeWindowOptions();
-    if (!options.enabled || !(seconds >= 0.0) || seconds * 1000.0 >= cfg_.msTestPhasePeriod_) return false;
-    options.powerSettleSec = seconds;
-    device_->setDecodeWindowOptions(options);
     return true;
 }
 
