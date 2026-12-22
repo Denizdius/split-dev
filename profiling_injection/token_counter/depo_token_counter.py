@@ -44,6 +44,7 @@ import weakref
 TARGET_MODULE = "vllm.v1.engine.output_processor"
 SCHEDULER_MODULE = "vllm.v1.core.sched.scheduler"
 PREFILL_SHARE = 0.1  # a step with more than this share of prompt tokens is a prefill step
+NO_PHASES = (0.0, 0, 0.0, 0)
 
 _count = 0
 _lock = threading.Lock()
@@ -61,7 +62,7 @@ _processors = weakref.WeakSet()
 _decode_steps = False
 _steps = {}  # running requests -> (steps, seconds)
 _phase_steps = False
-_phases = (0.0, 0, 0.0, 0)  # prefill seconds, prompt tokens, decode seconds, decode steps
+_phases = NO_PHASES  # prefill seconds, prompt tokens, decode seconds, decode steps
 _step_start = None  # when the engine step in progress started; None = idle
 _recent = []  # last two engine steps: [timestamp, running requests, had a first token]
 
@@ -101,7 +102,7 @@ def _writer_loop():
     last = -1
     last_state = None
     last_steps = ""
-    last_phases = _phases
+    last_phases = NO_PHASES
     while True:
         time.sleep(_flush_s)
         value = _count
@@ -283,8 +284,19 @@ def _count_phase_step(scheduled_tokens):
         _phases = (prefill_s, prompt_tokens, decode_s + seconds, decode_steps + 1)
 
 
+def _start_over_after_fork():
+    """An engine process forked from this one needs its own writer thread and counts its own steps."""
+    global _writer_started, _phases, _step_start
+    _writer_started = False
+    _phases = NO_PHASES
+    _step_start = None
+
+
 def _patch_scheduler(module):
-    cls = module.Scheduler
+    cls = getattr(module, "Scheduler", None)
+    if cls is None:
+        sys.stderr.write("[depo_token_counter] %s has no Scheduler; phases are not timed\n" % SCHEDULER_MODULE)
+        return
     original_schedule, original_update = cls.schedule, cls.update_from_output
 
     def schedule(self, *args, **kwargs):
@@ -302,6 +314,7 @@ def _patch_scheduler(module):
         _start_writer()
         return result
 
+    os.register_at_fork(after_in_child=_start_over_after_fork)
     cls.schedule = schedule
     cls.update_from_output = update_from_output
     sys.stderr.write("[depo_token_counter] timing prefill and decode steps in pid %d\n" % os.getpid())

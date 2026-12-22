@@ -170,6 +170,17 @@ static void testModel()
         CHECK(near(same.getEnergyPerInstr(), reference.getEnergyPerInstr(), 1e-9));
     }
 
+    // Prefill only before the search: its speed then follows the clock.
+    {
+        const auto decodeReference = window(MAX_MHZ, 0, 300);
+        PhaseModel model;
+        model.start(decodeReference, SUSTAINED_MHZ);
+        model.addWindow(window(1400, 0, 300));
+        model.setWork({2.0, 20 * 8192.0, 2.4, 300});
+        CHECK(near(model.prefillSeconds(MAX_MHZ), 2.0, 1e-9));
+        CHECK(near(model.prefillSeconds(1400), 4.0, 1e-9));
+    }
+
     // Without step data a window stays as measured.
     PhaseModel empty;
     PowAndPerfResult plain(100.0, 2.0, 2000.0, 300.0, 150.0, 0.0, 0.0);

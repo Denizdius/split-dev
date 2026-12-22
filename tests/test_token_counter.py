@@ -219,6 +219,11 @@ def check_phase_steps():
     assert (prompt, steps) == (8192 + 8191 + 500, 4), res.stdout
     assert abs(prefill_s - 0.3) < 0.05 and abs(decode_s - 0.2) < 0.05, res.stdout
 
+    # An engine process forked after this one already ran an engine still writes its own file.
+    res, files = run_app(PHASE_STEPS_APP + "\npid = os.fork()\nif pid == 0:\n    step(0.05, {'a': 1})\n"
+                         "    time.sleep(0.2)\n    os._exit(0)\nos.waitpid(pid, 0)\n", package, DEPO_PHASE_STEPS="1")
+    assert res.returncode == 0 and sum(f.startswith("phase_steps.") for f in files) == 2, (res.stderr, files)
+
     # Off by default.
     res, files = run_app(PHASE_STEPS_APP, package)
     assert "FileNotFoundError" in res.stderr and not any(f.startswith("phase_steps") for f in files), files

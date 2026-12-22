@@ -18,7 +18,8 @@
 // The amounts of work are the same for every f, so only the four measured quantities differ:
 //  - Time per prompt token and per decode step: a + b / f, fitted through all windows of the search.
 //    a is the part that does not depend on the clock (memory), b the part that does (compute). A window
-//    without one of the phases needs no special case: that phase comes from the other windows.
+//    without one of the phases needs no special case: that phase comes from the other windows,
+//    or from before the search if no window saw it.
 //  - q: one number, learned from how power moves with the share of prefill inside the windows.
 //  - Decode power: the window's average power with the effect of its prefill share taken out.
 class PhaseModel
@@ -122,7 +123,12 @@ class PhaseModel
             xx += weight * xi * xi;
             xy += weight * xi * yi;
         }
-        if (w <= 0.0) return 0.0;
+        if (w <= 0.0)
+        {
+            // Not in any window, only before the search (uncapped): take that speed and let it follow the clock.
+            if (windows_.empty() || work_.*seconds <= 0.0 || work_.*units <= 0.0) return 0.0;
+            return work_.*seconds / (work_.*units) * inverse(cap) / inverse(windows_.front().appliedPowerCapInWatts_);
+        }
         const double spread = xx - x * x / w;
         double b = spread > 1e-9 * xx ? (xy - x * y / w) / spread : y / x;
         b = std::clamp(b, 0.0, y / x); // y / x is the slope of a line through the average with a = 0

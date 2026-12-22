@@ -31,7 +31,8 @@ class PhaseWindow
         const auto device = deviceState.getDevice();
         const int pauseUs = samplingPeriodMs * 1000;
         const double settleSeconds = device->powerSettleSeconds();
-        windowUs = SettledPower(settleSeconds).windowUs(windowUs);
+        SettledPower settledPower(settleSeconds);
+        windowUs = settledPower.windowUs(windowUs);
 
         const PhaseSteps atStart = device->getPhaseSteps();
         std::optional<PhaseSteps> first; // the step that was running when the cap changed ends here, it is not counted
@@ -48,6 +49,7 @@ class PhaseWindow
             if (onSlice) onSlice();
             if (usedUs == 0) result = slice;
             else result += slice;
+            settledPower.add(slice);
             elapsed += slice.periodInSeconds_;
 
             const PhaseSteps now = device->getPhaseSteps();
@@ -65,6 +67,7 @@ class PhaseWindow
             }
             updateChildStatus(childProcID, procStatus);
         }
+        settledPower.apply(result);
         return result;
     }
 
