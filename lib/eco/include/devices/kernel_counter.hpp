@@ -30,7 +30,8 @@
 //   kernels_gpu_<domain-bus-dev>.<pid>   launches on one GPU, keyed by lowercase-hex PCI bus ID (e.g. kernels_gpu_0000-65-00.1234)
 //   tokens_count.<pid>                   generated tokens of that process, written by the vLLM token counter
 //                                        (profiling_injection/token_counter) when DEPO runs with --perf-counter tokens
-//   prompt_state.<pid>                   "<prompt tokens of prefilled requests> <requests in flight>" of that process,
+//   prompt_state.<pid>                   "<prompt tokens of prefilled requests> <requests in flight> <prefill seconds>
+//                                        <prompt tokens> <generated tokens of finished requests>" of that process,
 //                                        written by the same counter for decode-only windows (DEPO_PROMPT_STATE=1)
 //   decode_steps.<pid>                   lines "<running requests> <decode steps> <seconds>", cumulative, written by the
 //                                        same counter for load-corrected speed (DEPO_DECODE_STEPS=1)
@@ -148,6 +149,9 @@ struct DepoPromptState
 {
     unsigned long long promptTokens {0};     ///< prompt tokens of requests that produced their first token
     unsigned long long requestsInFlight {0}; ///< 0 means the engine is idle, not prefilling
+    double prefillSeconds {0.0};             ///< engine time spent on those prompt tokens
+    unsigned long long finishedPromptTokens {0}; ///< prompt and generated tokens of finished requests
+    unsigned long long finishedTokens {0};
 };
 
 /// Sum of all prompt_state.<pid> files in the cwd; nullopt if no process writes one.
@@ -164,11 +168,15 @@ inline std::optional<DepoPromptState> readDepoPromptStateFiles()
         }
         std::ifstream in(it->path());
         DepoPromptState one;
-        if (in >> one.promptTokens >> one.requestsInFlight)
+        if (in >> one.promptTokens >> one.requestsInFlight >> one.prefillSeconds
+               >> one.finishedPromptTokens >> one.finishedTokens)
         {
             if (!sum) sum.emplace();
             sum->promptTokens += one.promptTokens;
             sum->requestsInFlight += one.requestsInFlight;
+            sum->prefillSeconds += one.prefillSeconds;
+            sum->finishedPromptTokens += one.finishedPromptTokens;
+            sum->finishedTokens += one.finishedTokens;
         }
     }
     return sum;

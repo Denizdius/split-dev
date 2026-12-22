@@ -4,6 +4,7 @@
 #include <functional>
 #include <iomanip>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <unistd.h>
 
@@ -17,10 +18,10 @@
 // Used for the reference window with --perf-counter tokens, and with decode-only
 // windows (--decode-only) for every test window as well.
 //
-// With decode-only windows it also times complete prefills. vLLM returns no tokens
-// while it prefills a batch, so a run of 0-token slices with requests in flight is
-// one prefill; without requests in flight it is idle time. A run that was already
-// going on when the window opened started under another cap and is not timed.
+// With decode-only windows it also reports the prefills that ran completely inside the
+// window, timed by the token counter from engine steps. A prefill that was already going
+// on when the window opened started under another cap and is left out. 0-token slices
+// without requests in flight are idle time.
 class TokenWindow
 {
   public:
@@ -48,7 +49,7 @@ class TokenWindow
       {
         if (activeUs >= windowUs)
         {
-          const bool wantPrefill = options.enabled && sawPromptState_ && prefillPromptTokens_ <= 0.0
+          const bool wantPrefill = options.enabled && promptState_ && prefilledTokens() <= 0.0
             && waitedUs < options.prefillWaitSec * 1e6
             && active_.getInstrPerSecond() >= minDecodeSpeed;
           if (!wantPrefill) break;
@@ -84,9 +85,12 @@ class TokenWindow
       }
 
       PowAndPerfResult result = hasActive_ ? active_ : all_;
-      result.prefillPromptTokens_ = prefillPromptTokens_;
-      result.prefillSeconds_ = prefillPromptTokens_ > 0.0 ? prefillSeconds_ : 0.0;
-      result.promptTokensPerToken_ = promptTokensPerToken_;
+      if (prefilledTokens() > 0.0)
+      {
+        result.prefillPromptTokens_ = prefilledTokens();
+        result.prefillSeconds_ = promptState_->prefillSeconds - prefillBaseline_.prefillSeconds;
+      }
+      result.promptTokensPerToken_ = promptTokensPerToken();
       if (options.loadModel)
       {
         result.decodeSteps_ = decodeStepsSince(stepBaseline_, deviceState_.getDevice()->getDecodeSteps());
@@ -133,18 +137,16 @@ class TokenWindow
       if (result.prefillPromptTokens_ > 0.0)
       {
         oss << "; prefill " << std::setprecision(0) << result.getPromptTokensPerSecond() << " prompt tok/s over "
-            << std::setprecision(1) << result.prefillSeconds_ << " s";
+            << std::setprecision(2) << result.prefillSeconds_ << " s";
       }
       else
       {
-        oss << (sawPromptState_ ? "; no complete prefill seen" : "; app reports no prompt state, prefill not timed");
+        oss << (promptState_ ? "; no complete prefill seen" : "; app reports no prompt state, prefill not timed");
       }
       return oss.str();
     }
 
   private:
-    enum class Slice { NONE, DECODE, PREFILL, IDLE };
-
     PowAndPerfResult takeSlice()
     {
       usleep(pauseUs_);
@@ -165,55 +167,35 @@ class TokenWindow
     void trackPrefill(const PowAndPerfResult& slice, bool hasTokens)
     {
       const auto state = deviceState_.getDevice()->getPromptState();
-      if (!state)
+      if (!state) return;
+      const bool idle = !hasTokens && state->requestsInFlight == 0;
+      if (idle) idleSeconds_ += slice.periodInSeconds_;
+      // Up to the first slice that is not prefill, a prefill from before the window may still be running.
+      if (!prefillBaselineFixed_)
       {
-        previous_ = Slice::NONE;
-        return;
+        prefillBaseline_ = *state;
+        prefillBaselineFixed_ = hasTokens || idle;
       }
-      sawPromptState_ = true;
-
-      if (hasTokens)
-      {
-        if (previous_ == Slice::PREFILL && runIsComplete_)
-        {
-          prefillSeconds_ += runSeconds_;
-          creditPrompts_ = true;
-        }
-        // Requests of one batch can return their first tokens over several slices.
-        if (creditPrompts_ && state->promptTokens > promptTokens_)
-        {
-          prefillPromptTokens_ += static_cast<double>(state->promptTokens - promptTokens_);
-        }
-        previous_ = Slice::DECODE;
-      }
-      else if (state->requestsInFlight == 0)
-      {
-        idleSeconds_ += slice.periodInSeconds_;
-        previous_ = Slice::IDLE;
-      }
-      else
-      {
-        if (previous_ != Slice::PREFILL)
-        {
-          runIsComplete_ = previous_ != Slice::NONE;
-          runSeconds_ = 0.0;
-          creditPrompts_ = false;
-          if (runIsComplete_) updatePromptTokensPerToken();
-        }
-        runSeconds_ += slice.periodInSeconds_;
-        previous_ = Slice::PREFILL;
-      }
-      promptTokens_ = state->promptTokens;
+      promptState_ = state;
     }
 
-    // At the start of a prefill the earlier batches are finished, so their prompt and generated
-    // tokens match. In the middle of a batch the ratio is too high; hence the lowest one seen.
-    void updatePromptTokensPerToken()
+    double prefilledTokens() const
     {
+      return promptState_ && promptState_->promptTokens > prefillBaseline_.promptTokens
+        ? static_cast<double>(promptState_->promptTokens - prefillBaseline_.promptTokens) : 0.0;
+    }
+
+    // Finished requests only, because unfinished ones still have tokens to come. Before any has
+    // finished, all tokens so far: that overestimates the share of prefill, never hides it.
+    double promptTokensPerToken() const
+    {
+      if (!promptState_) return 0.0;
+      if (promptState_->finishedTokens > 0)
+      {
+        return static_cast<double>(promptState_->finishedPromptTokens) / promptState_->finishedTokens;
+      }
       const double tokens = static_cast<double>(deviceState_.getDevice()->getPerfCounter());
-      if (tokens <= 0.0 || promptTokens_ == 0) return;
-      const double ratio = static_cast<double>(promptTokens_) / tokens;
-      promptTokensPerToken_ = promptTokensPerToken_ > 0.0 ? std::min(promptTokensPerToken_, ratio) : ratio;
+      return tokens > 0.0 ? promptState_->promptTokens / tokens : 0.0;
     }
 
     DeviceStateAccumulator& deviceState_;
@@ -229,11 +211,7 @@ class TokenWindow
     DecodeSteps stepBaseline_;
     bool hasStepBaseline_ {false};
 
-    Slice previous_ {Slice::NONE};
-    bool sawPromptState_ {false};
-    bool runIsComplete_ {false}; // the current prefill started inside this window
-    bool creditPrompts_ {false};
-    double runSeconds_ {0.0};
-    unsigned long long promptTokens_ {0};
-    double prefillPromptTokens_ {0.0}, prefillSeconds_ {0.0}, promptTokensPerToken_ {0.0};
+    std::optional<DepoPromptState> promptState_; // latest reading
+    DepoPromptState prefillBaseline_;
+    bool prefillBaselineFixed_ {false};
 };

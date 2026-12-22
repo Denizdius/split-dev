@@ -24,6 +24,7 @@
 #include "child_status.hpp"
 #include "devices/abstract_device.hpp"
 #include "devices/kernel_counter.hpp"
+#include "reference_prefill.hpp"
 #include <sys/wait.h>
 #include <csignal>
 #include <unistd.h>
@@ -88,7 +89,8 @@ void monitor_trigger_file() {
     }
 }
 
-// Decode-only windows with a performance limit: longest extension of the reference window to time a prefill.
+// Decode-only windows with a performance limit: longest extension of the reference window to time a prefill,
+// if the app has not finished one before.
 static constexpr double REFERENCE_PREFILL_WAIT_S = 10.0;
 static constexpr char FLUSH_AND_RETURN[] = "\r                                                                                     \r";
 
@@ -710,8 +712,8 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
             {
                 // The limit covers prefill too, which needs a prefill speed in the reference.
                 auto options = device_->decodeWindowOptions();
-                options.referencePrefillWaitSec = REFERENCE_PREFILL_WAIT_S;
-                options.prefillWaitSec = cfg_.decodeOnlyPrefillWaitSec_;
+                // Test windows need their own only with power caps; with clock caps it follows the clock.
+                options.prefillWaitSec = device_->isClockCapMode() ? 0.0 : cfg_.decodeOnlyPrefillWaitSec_;
                 // The token rate that this check uses is what the load correction does not trust.
                 options.minRelativeDecodeSpeed = loadModel ? 0.0 : 1.0 - maxPerformanceLoss;
                 device_->setDecodeWindowOptions(options);
@@ -721,6 +723,26 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                               << "windows without a complete prefill assume it slowed only as much as decode.\n";
                 }
             }
+            ReferencePrefill referencePrefill(device_->isClockCapMode());
+            // Reference window with the prefill speed pooled over the uncapped time so far.
+            auto measureReference = [&](bool uncapped) {
+                auto options = device_->decodeWindowOptions();
+                if (!options.enabled || !criterion.hasPerformanceLimit())
+                {
+                    return measureReferenceWindow(cfg_.referenceRunMultiplier_ * cfg_.usTestPhasePeriod_, childProcId, status);
+                }
+                options.referencePrefillWaitSec =
+                    referencePrefill.isTimed(device_->getPromptState()) ? 0.0 : REFERENCE_PREFILL_WAIT_S;
+                device_->setDecodeWindowOptions(options);
+                auto reference = measureReferenceWindow(cfg_.referenceRunMultiplier_ * cfg_.usTestPhasePeriod_, childProcId, status);
+                referencePrefill.apply(reference, device_->getPromptState(), uncapped);
+                std::ostringstream oss;
+                oss << std::fixed << std::setprecision(0) << "[DEPO] Reference prefill speed: "
+                    << reference.getPromptTokensPerSecond() << " prompt tok/s over " << std::setprecision(2)
+                    << reference.prefillSeconds_ << " s of prefill.\n";
+                std::cout << oss.str();
+                return reference;
+            };
             PowAndPerfResult referenceRun;
             std::vector<unsigned long> keptCapsMicro;
             auto depoLog = [&](const std::string& msg) {
@@ -811,7 +833,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                     clockSamples_.clear();
                     collectClockSamples_ = measureSustained;
                     if (loadModel) loadModel->clear(); // learn anew in every search
-                    referenceRun = measureReferenceWindow(cfg_.referenceRunMultiplier_ * cfg_.usTestPhasePeriod_, childProcId, status);
+                    referenceRun = measureReference(!(keepCap_ && !lastPerGpuCapsW_.empty()));
                     collectClockSamples_ = false;
                     logger_.logPowerLogLine(devStateGlobal_, referenceRun);
                     if (measureSustained)
@@ -846,12 +868,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                         }
                         resetBounds();
                     }
-                    if (clockMode && baseBounds)
-                    {
-                        // Uncapped, the reference ran at the sustained clock; with --keep-cap, at the kept one.
-                        referenceRun.fullPrefillSpeedCap_ = std::min(
-                            static_cast<double>(baseBounds->second), referenceRun.appliedPowerCapInWatts_);
-                    }
+                    if (clockMode && baseBounds) referenceRun.fullPrefillSpeedCap_ = baseBounds->second; // the sustained clock
                     if (device_->usesIndependentSubdevicePowerCaps())
                     {
                         Device* m = device_.get();
@@ -872,7 +889,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                             // Measured inside the session so its applied cap is this GPU's cap, not the
                             // average across GPUs (the algorithms return it if nothing beats it).
                             const PowAndPerfResult gpuReference =
-                                measureReferenceWindow(cfg_.referenceRunMultiplier_ * cfg_.usTestPhasePeriod_, childProcId, status);
+                                measureReference(gi == 0 && !resume); // later GPUs run with earlier ones capped
                             logger_.logPowerLogLine(devStateGlobal_, gpuReference);
                             const unsigned bestMicro = algorithm(
                                 device_,

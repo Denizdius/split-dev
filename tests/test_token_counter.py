@@ -70,23 +70,33 @@ PHASES_APP = textwrap.dedent(
     from types import SimpleNamespace as O
     from vllm.v1.engine.output_processor import OutputProcessor
 
-    def state():
+    def expect(prompt, in_flight, seconds, done_prompt, done_tokens):
         time.sleep(0.15)
-        return open("prompt_state.%d" % os.getpid()).read().split()
+        got = open("prompt_state.%d" % os.getpid()).read().split()
+        assert [got[0], got[1], got[3], got[4]] == [str(v) for v in (prompt, in_flight, done_prompt, done_tokens)], got
+        assert abs(float(got[2]) - seconds) < 0.05, got
 
     p = OutputProcessor(None, log_stats=False)
-    assert state() == ["0", "0"], state()
+    expect(0, 0, 0.0, 0, 0)
     p.add_request("a", 100)
     p.add_request("b", 50)
-    assert state() == ["0", "2"], state()       # both prefilling, nothing generated yet
+    expect(0, 2, 0.0, 0, 0)          # both prefilling, nothing generated yet
     p.process_outputs([O(request_id="a", new_token_ids=[1], finished=False)])
-    assert state() == ["100", "2"], state()     # a's prefill is done
+    expect(100, 2, 0.15, 0, 0)       # a's prefill took the time since it was added
     p.process_outputs([O(request_id="a", new_token_ids=[2], finished=True),
                        O(request_id="b", new_token_ids=[], finished=False),
                        O(request_id="gone", new_token_ids=[], finished=False)])
-    assert state() == ["100", "1"], state()     # no token for b yet; unknown requests are ignored
+    expect(100, 1, 0.15, 100, 2)     # no token for b yet; unknown requests are ignored
     p.process_outputs([O(request_id="b", new_token_ids=[3], finished=True)])
-    assert state() == ["150", "0"], state()     # idle
+    expect(150, 0, 0.30, 150, 3)     # b's prefill took the time since the step before; now idle
+    time.sleep(0.3)
+    p.add_request("c", 10)
+    expect(150, 1, 0.30, 150, 3)
+    ts = time.monotonic()            # one step in two chunks: its time counts once
+    p.add_request("d", 10)
+    p.process_outputs([O(request_id="c", new_token_ids=[4], finished=False)], ts)
+    p.process_outputs([O(request_id="d", new_token_ids=[4], finished=False)], ts)
+    expect(170, 2, 0.45, 150, 3)     # idle time before c is not prefill
     print(open("tokens_count.%d" % os.getpid()).read())
     """
 )
@@ -112,7 +122,7 @@ def run_app(app, **extra_env):
 def check_phases():
     res, _ = run_app(PHASES_APP)
     assert res.returncode == 0, res.stderr
-    assert res.stdout.strip() == "3", (res.stdout, res.stderr)
+    assert res.stdout.strip() == "5", (res.stdout, res.stderr)
 
 
 STEPS_APP = textwrap.dedent(

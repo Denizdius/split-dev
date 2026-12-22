@@ -45,12 +45,13 @@ int main()
 
     // Prompt state: absent, then summed over processes; half-written files are ignored.
     CHECK(!readDepoPromptStateFiles().has_value());
-    writeFile("prompt_state.1", "1000 8");
-    writeFile("prompt_state.2", "500 0");
+    writeFile("prompt_state.1", "1000 8 0.5 600 60");
+    writeFile("prompt_state.2", "500 0 0.25 500 40");
     writeFile("prompt_state.3", "7");
     writeFile("prompt_state.4.tmp", "9 9");
     const auto promptState = readDepoPromptStateFiles();
     CHECK(promptState && promptState->promptTokens == 1500ULL && promptState->requestsInFlight == 8ULL);
+    CHECK(promptState->prefillSeconds == 0.75 && promptState->finishedPromptTokens == 1100ULL && promptState->finishedTokens == 100ULL);
 
     // Decode steps per running count, summed over processes; a cut-off last line is ignored.
     CHECK(readDepoDecodeStepFiles().empty());

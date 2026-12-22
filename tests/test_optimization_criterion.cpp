@@ -141,20 +141,28 @@ int main()
         // Prefill not seen in the window: assume it slowed down as much as decode.
         CHECK(c.isFeasible(make(960.0, 1.0, 80.0), decodeRef));
         CHECK(!c.isFeasible(make(940.0, 1.0, 80.0), decodeRef));
-        // Clock caps: assume prefill slows with the clock, if that is worse than decode.
+        // Clock caps: prefill speed follows the clock.
         auto clockRef = decodeRef;
         clockRef.fullPrefillSpeedCap_ = 2850.0;
+        clockRef.appliedPowerCapInWatts_ = 3150.0;                  // uncapped reads as the max clock: 100% speed
         auto unseen = make(990.0, 1.0, 80.0);
         unseen.appliedPowerCapInWatts_ = 2700.0;                    // 5% lower clock: 2.2% total loss
         CHECK(c.isFeasible(unseen, clockRef));
         unseen.appliedPowerCapInWatts_ = 2280.0;                    // 20% lower clock: 7.3%
         CHECK(!c.isFeasible(unseen, clockRef));
         CHECK(c.isFeasible(unseen, decodeRef));
-        unseen.prefillPromptTokens_ = 19000.0;                      // a measured prefill wins
-        unseen.prefillSeconds_ = 1.0;
-        CHECK(c.isFeasible(unseen, clockRef));
-        clockRef.appliedPowerCapInWatts_ = 3150.0;                  // uncapped reference stays at 100%
-        CHECK(c.speed(clockRef, clockRef) == c.speed(decodeRef, decodeRef));
+        for (const double measured : {5000.0, 40000.0})             // one noisy prefill does not matter
+        {
+            unseen.prefillPromptTokens_ = measured;
+            unseen.prefillSeconds_ = 1.0;
+            unseen.appliedPowerCapInWatts_ = 2700.0;
+            CHECK(c.isFeasible(unseen, clockRef));
+            unseen.appliedPowerCapInWatts_ = 2280.0;
+            CHECK(!c.isFeasible(unseen, clockRef));
+        }
+        CHECK(std::abs(c.speed(clockRef, clockRef) - c.speed(decodeRef, decodeRef)) < 1e-9);
+        clockRef.appliedPowerCapInWatts_ = 2280.0;                  // --keep-cap reference: 80% prefill speed
+        CHECK(std::abs(c.speed(clockRef, clockRef) - 1000.0 / 1.5) < 1e-6);
         // Reference without prefill: decode speed only.
         CHECK(c.speed(withPrefill(0.99, 0.50), ref) == 990.0);
         // Metrics without a limit are scored on decode alone.

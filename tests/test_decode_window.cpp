@@ -10,6 +10,7 @@
 #include "check.hpp"
 #include "fake_device.hpp"
 #include "eco.hpp"
+#include "reference_prefill.hpp"
 
 namespace fs = std::filesystem;
 
@@ -42,7 +43,8 @@ public:
     {
         if (!reportsPrompt_) return std::nullopt;
         const_cast<BatchDevice*>(this)->advance();
-        return DepoPromptState {static_cast<unsigned long long>(promptTokens_), phase_ == IDLE ? 0ULL : 8ULL};
+        return DepoPromptState {static_cast<unsigned long long>(promptTokens_), phase_ == IDLE ? 0ULL : 8ULL,
+            prefillSeconds_, static_cast<unsigned long long>(finishedPrompt_), static_cast<unsigned long long>(finishedTokens_)};
     }
     double getCurrentPowerInWatts(std::optional<Domain>) const override { return 100.0; }
     void restoreDefaultLimits() override { cap_ = 200.0; }
@@ -77,11 +79,14 @@ private:
             const double used = std::min(left, need);
             const double share = nominal > 0.0 ? used * speed / nominal : 0.0;
             if (phase_ == DECODE) { tokens_ += share * DECODE_TOKENS; decodeSeconds_ += used; }
+            if (phase_ == PREFILL) prefillRun_ += used;
             progress_ += share;
             left -= used;
             if (used >= need)
             {
-                if (phase_ == PREFILL) promptTokens_ += PROMPT_TOKENS;
+                // Like the token counter: a prefill counts once it is complete, a batch once it is finished.
+                if (phase_ == PREFILL) { promptTokens_ += PROMPT_TOKENS; prefillSeconds_ += prefillRun_; prefillRun_ = 0.0; }
+                if (phase_ == DECODE) { finishedPrompt_ += PROMPT_TOKENS; finishedTokens_ += DECODE_TOKENS; }
                 phase_ = phase_ == PREFILL ? DECODE : phase_ == DECODE && idleS_ > 0.0 ? IDLE : PREFILL;
                 progress_ = 0.0;
             }
@@ -93,6 +98,7 @@ private:
     bool reportsPrompt_;
     double cap_ {200.0};
     double tokens_ {0.0}, promptTokens_ {0.0}, decodeSeconds_ {0.0};
+    double prefillSeconds_ {0.0}, prefillRun_ {0.0}, finishedPrompt_ {0.0}, finishedTokens_ {0.0};
     Phase phase_ {PREFILL};
     double progress_ {0.0};
     Clock::time_point last_;
@@ -152,7 +158,7 @@ int main()
         auto r = measure(std::make_shared<BatchDevice>(full, full, 0.05), on, 200000000UL, 600, anyReference);
         CHECK(near(r.getInstrPerSecond(), DECODE_RATE, 0.08));
         CHECK(near(r.periodInSeconds_, 0.6, 0.15));
-        CHECK(near(r.getPromptTokensPerSecond(), PROMPT_RATE, 0.12));
+        CHECK(near(r.getPromptTokensPerSecond(), PROMPT_RATE, 0.02)); // engine time, not slices
         CHECK(near(r.promptTokensPerToken_, PROMPT_PER_TOKEN, 0.05));
     }
 
@@ -161,7 +167,7 @@ int main()
         auto prefillSlow = [](double cap) { return cap < 150.0 ? 0.8 : 1.0; };
         auto r = measure(std::make_shared<BatchDevice>(full, prefillSlow, 0.0), on, 100000000UL, 600, anyReference);
         CHECK(near(r.getInstrPerSecond(), DECODE_RATE, 0.08));
-        CHECK(near(r.getPromptTokensPerSecond(), 0.8 * PROMPT_RATE, 0.12));
+        CHECK(near(r.getPromptTokensPerSecond(), 0.8 * PROMPT_RATE, 0.02));
     }
 
     // Without prompt data the window still skips 0-token slices but claims no prefill speed.
@@ -188,6 +194,49 @@ int main()
         auto slow = [](double cap) { return cap < 150.0 ? 0.7 : 1.0; };
         auto s = measure(std::make_shared<BatchDevice>(slow, full, 0.0), wait, 100000000UL, 60, anyReference);
         CHECK(s.prefillPromptTokens_ == 0.0);
+    }
+
+    // The reference pools prefill over all uncapped time, so one odd reading cannot decide.
+    {
+        ReferencePrefill pool(false);
+        auto state = [](double tokens, double seconds) {
+            DepoPromptState s;
+            s.promptTokens = static_cast<unsigned long long>(tokens);
+            s.prefillSeconds = seconds;
+            return std::optional<DepoPromptState>(s);
+        };
+        auto withPrefill = [](double tokens, double seconds) {
+            PowAndPerfResult r(1000.0, 1.0, 200.0, 100.0, 100.0, 0.0, 0.0);
+            r.prefillPromptTokens_ = tokens;
+            r.prefillSeconds_ = seconds;
+            return r;
+        };
+        CHECK(!pool.isTimed(std::nullopt));
+        CHECK(!pool.isTimed(state(0, 0.0)));
+        CHECK(pool.isTimed(state(90000, 2.0)));       // prefills before the search count: no need to wait
+
+        auto first = withPrefill(10000, 1.0);         // the window's own reading is far off
+        pool.apply(first, state(100000, 2.0), true);
+        CHECK(near(first.getPromptTokensPerSecond(), 50000.0, 1e-9));
+        CHECK(pool.isTimed(std::nullopt));
+
+        // Later searches: capped time in between is left out, only the window's own prefill is added.
+        auto second = withPrefill(20000, 1.0);
+        pool.apply(second, state(900000, 50.0), true);
+        CHECK(near(second.getPromptTokensPerSecond(), 40000.0, 1e-9));
+
+        // --keep-cap: the reference ran capped. Its own prefill counts, if it saw one.
+        auto kept = withPrefill(10000, 1.0);
+        pool.apply(kept, state(1000000, 60.0), false);
+        CHECK(near(kept.getPromptTokensPerSecond(), 10000.0, 1e-9));
+        auto keptUnseen = withPrefill(0, 0.0);
+        pool.apply(keptUnseen, state(1000000, 60.0), false);
+        CHECK(near(keptUnseen.getPromptTokensPerSecond(), 40000.0, 1e-9));
+        // With clock caps the criterion scales the uncapped speed itself.
+        ReferencePrefill clockPool(true);
+        clockPool.apply(first, state(100000, 2.0), true);
+        clockPool.apply(kept, state(1000000, 60.0), false);
+        CHECK(near(kept.getPromptTokensPerSecond(), 50000.0, 1e-9));
     }
 
     // Load correction: each window takes only its own steps, and adds them to the shared model.

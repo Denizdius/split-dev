@@ -112,9 +112,10 @@ class OptimizationCriterion
     // Speed the performance limit is judged on, in instructions (tokens) per second.
     // Normally the measured rate. With decode-only windows whose reference also timed
     // prefill, it is the overall rate: time per token = 1/decode speed + prompt tokens
-    // per token / prefill speed. For a result that saw no complete prefill, prefill is
-    // assumed to have slowed down as much as decode, or as much as the clock if that is more
-    // (prefill is compute-bound and follows the clock; decode mostly waits for memory).
+    // per token / prefill speed. With clock caps prefill speed is the reference's times the
+    // clock ratio: prefill is compute-bound, and the one prefill a window may hold is a noisier
+    // measure than that. With power caps it is the window's own, or, if the window saw no
+    // complete prefill, assumed to have slowed down as much as decode.
     double speed(
       const PowAndPerfResult& result,
       const PowAndPerfResult& reference) const
@@ -126,14 +127,14 @@ class OptimizationCriterion
         return decodeSpeed;
       }
       double prefillSpeed = result.getPromptTokensPerSecond();
-      if (prefillSpeed <= 0.0)
+      if (reference.fullPrefillSpeedCap_ > 0.0)
       {
-        double share = decodeSpeed / reference.getInstrPerSecond();
-        if (reference.fullPrefillSpeedCap_ > 0.0)
-        {
-          share = std::min(share, result.appliedPowerCapInWatts_ / reference.fullPrefillSpeedCap_);
-        }
-        prefillSpeed = referencePrefillSpeed * share;
+        prefillSpeed = referencePrefillSpeed
+          * std::min(1.0, result.appliedPowerCapInWatts_ / reference.fullPrefillSpeedCap_);
+      }
+      else if (prefillSpeed <= 0.0)
+      {
+        prefillSpeed = referencePrefillSpeed * decodeSpeed / reference.getInstrPerSecond();
       }
       if (!(decodeSpeed > 0.0) || !(prefillSpeed > 0.0))
       {
