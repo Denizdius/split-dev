@@ -342,13 +342,22 @@ PowAndPerfResult Eco::measureReferenceWindow(int usPeriod, pid_t childPid, int& 
         return checkPowerAndPerformance(usPeriod, device_->powerSettleSeconds());
     }
 
+    const auto sampleClock = [this] {
+        if (!collectClockSamples_) return;
+        if (const auto mhz = device_->getCurrentSmClockMHz()) clockSamples_.push_back(*mhz);
+    };
+    if (device_->phaseModel())
+    {
+        const auto reference = PhaseWindow::measure(
+            usPeriod, cfg_.msPause_, devStateGlobal_, trigger_, logger_, procStatus, childPid, sampleClock);
+        std::cout << "[DEPO] Phase-aware reference window: " << PhaseWindow::summary(reference) << ".\n";
+        return reference;
+    }
+
     auto options = device_->decodeWindowOptions();
     options.prefillWaitSec = options.referencePrefillWaitSec;
     TokenWindow window(devStateGlobal_, trigger_, logger_, cfg_.msPause_);
-    const auto result = window.measure(usPeriod, options, 0.0, procStatus, childPid, [this] {
-        if (!collectClockSamples_) return;
-        if (const auto mhz = device_->getCurrentSmClockMHz()) clockSamples_.push_back(*mhz);
-    });
+    const auto result = window.measure(usPeriod, options, 0.0, procStatus, childPid, sampleClock);
 
     if (options.enabled)
     {
@@ -390,6 +399,14 @@ bool Eco::enableLoadCorrectedSpeed()
     options.loadModel = std::make_shared<StepLoadModel>();
     device_->setDecodeWindowOptions(options);
     setenv("DEPO_DECODE_STEPS", "1", 1);
+    return true;
+}
+
+bool Eco::enablePhaseAware()
+{
+    if (depoPerfCounterSource() != DepoPerfCounterSource::TOKENS) return false;
+    device_->setPhaseModel(std::make_shared<PhaseModel>());
+    setenv("DEPO_PHASE_STEPS", "1", 1); // read by the app's token counter
     return true;
 }
 
@@ -714,6 +731,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
             OptimizationCriterion criterion(targerMetric, maxPerformanceLoss, cfg_.k_);
             const auto loadModel = device_->decodeWindowOptions().loadModel;
             criterion.setLoadModel(loadModel);
+            criterion.setPhaseModel(device_->phaseModel());
             const auto referencePrefill = std::make_shared<ReferencePrefill>();
             if (device_->decodeWindowOptions().enabled && criterion.hasPerformanceLimit())
             {
@@ -886,6 +904,16 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                         // Prefill ran at the sustained clock, also when clockSearchMaxMHz fixes a different top.
                         referenceRun.fullPrefillSpeedCap_ = sustained > 0 ? sustained : device_->getMaxSmClockMHz().value_or(0);
                         if (loadModel) loadModel->setFullSpeedClock(referenceRun.fullPrefillSpeedCap_);
+                    }
+                    if (const auto& phases = device_->phaseModel())
+                    {
+                        phases->start(referenceRun, clockMode ? referenceRun.fullPrefillSpeedCap_ : 0.0);
+                        phases->setWork(device_->getPhaseSteps());
+                        if (referenceRun.phasePower_.n <= 0.0)
+                        {
+                            std::cerr << "[DEPO] Warning: --phase-aware saw no vLLM steps in the reference window; "
+                                      << "this search scores plain windows.\n";
+                        }
                     }
                     if (device_->usesIndependentSubdevicePowerCaps())
                     {

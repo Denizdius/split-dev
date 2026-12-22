@@ -21,6 +21,7 @@
 #include "logging/both_stream.hpp"
 #include "logging/log.hpp"
 #include "optimization_criterion.hpp"
+#include "algorithms/phase_window.hpp"
 #include "algorithms/token_window.hpp"
 
 
@@ -83,8 +84,18 @@ class SearchAlgorithm
       const Device& device)
     {
       const auto& options = device.decodeWindowOptions();
-      if (!options.enabled || !options.loadModel) return;
+      const auto& phases = device.phaseModel();
+      if (!phases && (!options.enabled || !options.loadModel)) return;
       std::ostringstream oss;
+      if (phases)
+      {
+        const double full = reference.appliedPowerCapInWatts_;
+        const double prefill = phases->prefillSeconds(full), decode = phases->decodeSeconds(full);
+        oss << std::fixed << std::setprecision(0) << "# Phase-aware: job so far " << phases->work().promptTokens
+            << " prompt tokens, " << phases->work().decodeSteps << " decode steps; uncapped that is "
+            << (prefill + decode > 0.0 ? 100.0 * prefill / (prefill + decode) : 0.0) << "% prefill time; prefill draws "
+            << std::setprecision(2) << phases->prefillPowerRatio() << "x the power of decode.\n";
+      }
       oss << std::fixed << std::setprecision(3) << "# Final scores (cap: speed, energy vs reference):";
       for (const auto& result : results)
       {
@@ -122,7 +133,15 @@ class SearchAlgorithm
       {
         PowAndPerfResult sample;
         const auto& decodeOnly = device->decodeWindowOptions();
-        if (decodeOnly.enabled)
+        if (const auto& phases = device->phaseModel())
+        {
+          sample = PhaseWindow::measure(tuningTimeWindowInMilliSeconds * 1000, powerSamplingPeriodInMilliSeconds,
+            deviceState, trigger, logger, procStatus, childProcID);
+          phases->addWindow(sample);
+          phases->setWork(device->getPhaseSteps());
+          std::cout << "# Phase-aware window: " << PhaseWindow::summary(sample) << "\n";
+        }
+        else if (decodeOnly.enabled)
         {
           TokenWindow window(deviceState, trigger, logger, powerSamplingPeriodInMilliSeconds);
           sample = window.measure(

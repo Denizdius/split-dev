@@ -24,6 +24,7 @@
 #include <system_error>
 
 #include "data_structures/decode_steps.hpp"
+#include "data_structures/phase_steps.hpp"
 
 // Kernel counter files written by the CUPTI injection library (flushed periodically, atomically via rename):
 //   kernels_count.<pid>                  total launches of that process
@@ -35,6 +36,8 @@
 //                                        written by the same counter for decode-only windows (DEPO_PROMPT_STATE=1)
 //   decode_steps.<pid>                   lines "<running requests> <decode steps> <seconds>", cumulative, written by the
 //                                        same counter for load-corrected speed (DEPO_DECODE_STEPS=1)
+//   phase_steps.<pid>                    "<prefill seconds> <prompt tokens> <decode seconds> <decode steps>", cumulative,
+//                                        written by vLLM's engine process for --phase-aware (DEPO_PHASE_STEPS=1)
 // Each process writes its own files so workers cannot overwrite each other.
 // DEPO sums those files. A missing directory or a half-written file contributes nothing; *.tmp files are ignored.
 
@@ -79,7 +82,7 @@ inline bool isDepoKernelCounterFile(const std::string& name)
     }
     return name == "kernels_count" || name.rfind("kernels_count.", 0) == 0 || name.rfind("kernels_gpu_", 0) == 0
         || name.rfind("tokens_count.", 0) == 0 || name.rfind("prompt_state.", 0) == 0
-        || name.rfind("decode_steps.", 0) == 0;
+        || name.rfind("decode_steps.", 0) == 0 || name.rfind("phase_steps.", 0) == 0;
 }
 
 /// Sum the first-line values of all regular files in the cwd whose name matches \p prefix(.<pid>).
@@ -200,6 +203,28 @@ inline DecodeSteps readDepoDecodeStepFiles()
         while (in >> running >> group.count >> group.seconds)
         {
             addDecodeSteps(sum, {{running, group}});
+        }
+    }
+    return sum;
+}
+
+/// Sum of all phase_steps.<pid> files in the cwd.
+inline PhaseSteps readDepoPhaseStepFiles()
+{
+    namespace fs = std::filesystem;
+    PhaseSteps sum;
+    std::error_code ec;
+    for (fs::directory_iterator it(".", ec), end; !ec && it != end; it.increment(ec))
+    {
+        if (!hasDepoKernelCounterPrefix(it->path().filename().string(), "phase_steps"))
+        {
+            continue;
+        }
+        std::ifstream in(it->path());
+        PhaseSteps one;
+        if (in >> one.prefillSeconds >> one.promptTokens >> one.decodeSeconds >> one.decodeSteps)
+        {
+            sum = sum + one;
         }
     }
     return sum;

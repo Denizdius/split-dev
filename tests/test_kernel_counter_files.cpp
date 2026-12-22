@@ -60,7 +60,16 @@ int main()
     const auto steps = readDepoDecodeStepFiles();
     CHECK(steps.size() == 2 && steps.at(8).count == 150.0 && steps.at(8).seconds == 2.0 && steps.at(7).count == 10.0);
 
+    // Prefill and decode steps, summed over processes; an incomplete file is ignored.
+    CHECK(readDepoPhaseStepFiles().seconds() == 0.0);
+    writeFile("phase_steps.1", "1.5 8192 0.25 30");
+    writeFile("phase_steps.2", "0.5 100 0.25 2");
+    writeFile("phase_steps.3", "0.5 100");
+    const auto phases = readDepoPhaseStepFiles();
+    CHECK(phases.prefillSeconds == 2.0 && phases.promptTokens == 8292.0 && phases.decodeSeconds == 0.5 && phases.decodeSteps == 32.0);
+
     clearDepoKernelCounterFiles();
+    CHECK(readDepoPhaseStepFiles().seconds() == 0.0);
     CHECK(readDepoDecodeStepFiles().empty());
     CHECK(!readDepoPromptStateFiles().has_value());
     CHECK(sumDepoTokenCountFiles() == 0ULL);

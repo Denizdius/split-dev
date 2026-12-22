@@ -23,6 +23,11 @@ line "<running requests> <steps> <seconds>" per number of running requests, cumu
 purely decoded count: a step in which a request got its first token and the steps right before and after
 it are left out. Step times are differences of the engine's own timestamps.
 
+With ``DEPO_PHASE_STEPS=1`` (DEPO's ``--phase-aware``) vLLM's engine process also writes ``phase_steps.<pid>``:
+"<prefill seconds> <prompt tokens> <decode seconds> <decode steps>", cumulative. It wraps vLLM's
+``Scheduler``, which knows what every step contains, so a long prompt split over several steps, or mixed
+with requests that already generate, is recognised as prefill.
+
 Use it through ``sitecustomize.py`` next to this file (DEPO puts this directory on ``PYTHONPATH`` and
 sets ``DEPO_TOKEN_COUNTER=1``), or call ``install()`` from your own launcher.
 """
@@ -37,6 +42,8 @@ import time
 import weakref
 
 TARGET_MODULE = "vllm.v1.engine.output_processor"
+SCHEDULER_MODULE = "vllm.v1.core.sched.scheduler"
+PREFILL_SHARE = 0.1  # a step with more than this share of prompt tokens is a prefill step
 
 _count = 0
 _lock = threading.Lock()
@@ -53,6 +60,9 @@ _step = (0.0, 0.0, False)  # engine step in progress: timestamp, start, already 
 _processors = weakref.WeakSet()
 _decode_steps = False
 _steps = {}  # running requests -> (steps, seconds)
+_phase_steps = False
+_phases = (0.0, 0, 0.0, 0)  # prefill seconds, prompt tokens, decode seconds, decode steps
+_step_start = None  # when the engine step in progress started; None = idle
 _recent = []  # last two engine steps: [timestamp, running requests, had a first token]
 
 
@@ -91,6 +101,7 @@ def _writer_loop():
     last = -1
     last_state = None
     last_steps = ""
+    last_phases = _phases
     while True:
         time.sleep(_flush_s)
         value = _count
@@ -106,6 +117,10 @@ def _writer_loop():
             if steps != last_steps:
                 _write_atomic(os.path.join(_counter_dir, "decode_steps.%d" % os.getpid()), steps)
                 last_steps = steps
+        phases = _phases
+        if phases != last_phases:
+            _write_atomic(os.path.join(_counter_dir, "phase_steps.%d" % os.getpid()), "%.6f %d %.6f %d" % phases)
+            last_phases = phases
         if value != last:
             _write_atomic(_counter_path(), value)
             last = value
@@ -251,35 +266,84 @@ def _patch(module):
     sys.stderr.write("[depo_token_counter] counting generated tokens in pid %d -> %s\n" % (os.getpid(), _counter_path()))
 
 
+def _count_phase_step(scheduled_tokens):
+    """scheduled_tokens: request id -> tokens in the step that just finished. A generating request has 1."""
+    global _phases, _step_start
+    total = sum(scheduled_tokens.values())
+    if not total or _step_start is None:
+        return
+    now = time.monotonic()
+    seconds = now - _step_start
+    _step_start = now  # steps follow each other without a gap while there are requests
+    prompt = sum(n for n in scheduled_tokens.values() if n > 1)
+    prefill_s, prompt_tokens, decode_s, decode_steps = _phases
+    if prompt > PREFILL_SHARE * total:
+        _phases = (prefill_s + seconds, prompt_tokens + prompt, decode_s, decode_steps)
+    else:
+        _phases = (prefill_s, prompt_tokens, decode_s + seconds, decode_steps + 1)
+
+
+def _patch_scheduler(module):
+    cls = module.Scheduler
+    original_schedule, original_update = cls.schedule, cls.update_from_output
+
+    def schedule(self, *args, **kwargs):
+        global _step_start
+        if _step_start is None:
+            _step_start = time.monotonic()
+        return original_schedule(self, *args, **kwargs)
+
+    def update_from_output(self, scheduler_output, *args, **kwargs):
+        global _step_start
+        _count_phase_step(scheduler_output.num_scheduled_tokens)
+        result = original_update(self, scheduler_output, *args, **kwargs)
+        if self.get_num_unfinished_requests() == 0:
+            _step_start = None
+        _start_writer()
+        return result
+
+    cls.schedule = schedule
+    cls.update_from_output = update_from_output
+    sys.stderr.write("[depo_token_counter] timing prefill and decode steps in pid %d\n" % os.getpid())
+
+
+def _targets():
+    """Modules to patch once they are imported."""
+    return {TARGET_MODULE: _patch, SCHEDULER_MODULE: _patch_scheduler} if _phase_steps else {TARGET_MODULE: _patch}
+
+
 class _PatchingLoader(importlib.abc.Loader):
-    def __init__(self, loader):
+    def __init__(self, loader, patch):
         self._loader = loader
+        self._patch = patch
 
     def create_module(self, spec):
         return self._loader.create_module(spec)
 
     def exec_module(self, module):
         self._loader.exec_module(module)
-        _patch(module)
+        self._patch(module)
 
 
 class _Finder(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path, target=None):
-        if fullname != TARGET_MODULE:
+        patch = _targets().get(fullname)
+        if patch is None:
             return None
         for finder in sys.meta_path:
             if finder is self or not hasattr(finder, "find_spec"):
                 continue
             spec = finder.find_spec(fullname, path, target)
             if spec is not None and spec.loader is not None:
-                spec.loader = _PatchingLoader(spec.loader)
+                spec.loader = _PatchingLoader(spec.loader, patch)
                 return spec
         return None
 
 
 def install(counter_dir=None, flush_ms=None):
     """Count generated tokens in this process once vLLM's output processor is imported."""
-    global _counter_dir, _flush_s, _prompt_state, _decode_steps
+    global _counter_dir, _flush_s, _prompt_state, _decode_steps, _phase_steps
+    _phase_steps = os.environ.get("DEPO_PHASE_STEPS") == "1"
     _prompt_state = os.environ.get("DEPO_PROMPT_STATE") == "1"
     _decode_steps = _prompt_state and os.environ.get("DEPO_DECODE_STEPS") == "1"
     _counter_dir = counter_dir or os.environ.get("DEPO_COUNTER_DIR") or os.getcwd()
@@ -288,9 +352,8 @@ def install(counter_dir=None, flush_ms=None):
         _flush_s = max(float(ms), 1.0) / 1000.0
     except ValueError:
         _flush_s = 0.05
-    module = sys.modules.get(TARGET_MODULE)
-    if module is not None:
-        _patch(module)
-        return
+    for name, patch in _targets().items():
+        if name in sys.modules:
+            patch(sys.modules[name])
     if not any(isinstance(f, _Finder) for f in sys.meta_path):
         sys.meta_path.insert(0, _Finder())

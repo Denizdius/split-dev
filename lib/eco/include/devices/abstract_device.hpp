@@ -25,6 +25,7 @@
 #include "eco_constants.hpp"
 #include "devices/kernel_counter.hpp"
 #include "reference_prefill.hpp"
+#include "phase_model.hpp"
 #include "step_load_model.hpp"
 
 /// Decode-only windows (DEPO --decode-only): how the reference and test windows treat 0-token slices.
@@ -119,6 +120,11 @@ public:
     }
     /// Cumulative decode steps of the app, if its token counter records them (--load-corrected).
     virtual DecodeSteps getDecodeSteps() const { return readDepoDecodeStepFiles(); }
+    /// Phase-aware scoring (DEPO --phase-aware): measures windows by phase and learns from them. Null = off.
+    void setPhaseModel(std::shared_ptr<PhaseModel> model) { phaseModel_ = std::move(model); }
+    const std::shared_ptr<PhaseModel>& phaseModel() const { return phaseModel_; }
+    /// All finished vLLM steps of the app by phase, if its token counter records them (--phase-aware).
+    virtual PhaseSteps getPhaseSteps() const { return readDepoPhaseStepFiles(); }
     std::pair<unsigned, unsigned> applySearchBounds(std::pair<unsigned, unsigned> hardware) const
     {
         if (!searchBoundsW_) return hardware;
@@ -149,4 +155,5 @@ private:
     double searchStopRange_ {0.0};
     double searchStopPercent_ {0.0};
     DecodeWindowOptions decodeWindowOptions_;
+    std::shared_ptr<PhaseModel> phaseModel_;
 };
