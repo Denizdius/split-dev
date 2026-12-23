@@ -25,6 +25,7 @@
 
 #include "data_structures/results_container.hpp"
 #include <boost/program_options.hpp>
+#include <yaml-cpp/yaml.h>
 #include <filesystem>
 #include <optional>
 #include <vector>
@@ -40,6 +41,12 @@ parseArgs(po::variables_map& map)
     auto search = SearchType::LINEAR_SEARCH;
     auto metric = TargetMetric::MIN_E;
 
+    const bool perfLimit = map.count("max-perf-loss") > 0;
+    if (perfLimit && (map.count("edp") || map.count("eds")))
+    {
+        throw std::invalid_argument("--max-perf-loss works with the energy metric only; "
+                                    "remove it or remove --edp/--eds");
+    }
     if (map.count("no-tuning"))
     {
         std::cout << "Running application with power and energy consumption monitoring only.\n";
@@ -68,7 +75,14 @@ parseArgs(po::variables_map& map)
         {
             std::cout << "Using Linear Search algorithm by default.\n";
         }
-        if (map.count("en"))
+        if (perfLimit)
+        {
+            map.erase("en");
+            std::cout << "Using ENERGY metric with a performance-loss limit of "
+                      << map["max-perf-loss"].as<double>() << "%.\n";
+            metric = TargetMetric::MIN_E_WITH_PERF_LIMIT;
+        }
+        else if (map.count("en"))
         {
             map.erase("en");
             std::cout << "Using ENERGY metric as selected.\n";
@@ -86,13 +100,6 @@ parseArgs(po::variables_map& map)
             std::cout << "Using ENERGY DELAY SUM metric as selected.\n";
             metric = TargetMetric::MIN_M_PLUS;
         }
-        else if (map.count("en-perf-limit") || map.count("en-perf-3"))
-        {
-            map.erase("en-perf-limit");
-            map.erase("en-perf-3");
-            std::cout << "Using ENERGY metric with a performance-loss limit.\n";
-            metric = TargetMetric::MIN_E_WITH_PERF_LIMIT;
-        }
         else
         {
             std::cout << "Using ENERGY metric by default.\n";
@@ -108,7 +115,16 @@ static std::vector<int> parseGpuIdList(const std::string& s)
     std::string item;
     while (std::getline(ss, item, ','))
     {
-        if (!item.empty()) ids.push_back(std::stoi(item));
+        if (item.empty() || item.size() > 4 || item.find_first_not_of("0123456789") != std::string::npos)
+        {
+            ids.clear();
+            break;
+        }
+        ids.push_back(std::stoi(item));
+    }
+    if (ids.empty())
+    {
+        throw std::invalid_argument("--gpu needs one GPU ID or a comma-separated list such as 0,1 (got '" + s + "')");
     }
     return ids;
 }
@@ -190,17 +206,32 @@ static inline std::string readPathInfo()
 }
 
 
+// --max-perf-loss works with the energy metric only, in config.yaml as well.
+static void rejectOtherMetricInConfig()
+{
+    if (!std::filesystem::exists("config.yaml")) return; // reported when Eco loads it
+    const auto configured = YAML::LoadFile("config.yaml")["targetMetric"];
+    if (configured && configured.as<int>() != 0)
+    {
+        throw std::invalid_argument("--max-perf-loss works with the energy metric only, but config.yaml has targetMetric: "
+                                    + configured.as<std::string>() + "; set it to 0 or remove --max-perf-loss");
+    }
+}
+
+// Wrong command line: say what is wrong and stop before the application starts.
+static int rejectOptions(const std::exception& e)
+{
+    std::cerr << "[DEPO] Wrong option: " << e.what()
+              << ". The application was not started. See DEPO --help.\n";
+    return 1;
+}
+
 int main (int argc, char *argv[])
 {
     // Must run before any thread exists so SIGINT/SIGTERM reach only Eco's watcher thread.
     Eco::blockTerminationSignals();
     // Flush stdout line-by-line so redirected logs update immediately.
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
-    // temporary fix
-    std::ofstream watchdog ("/proc/sys/kernel/nmi_watchdog", std::ios::out | std::ios::trunc);
-	watchdog << "0";
-	watchdog.close();
-
     auto search = SearchType::LINEAR_SEARCH;
     auto metric = TargetMetric::MIN_E;
     po::options_description desc("Allowed options");
@@ -212,10 +243,8 @@ int main (int argc, char *argv[])
         ("en", "use Energy metric")
         ("edp", "use Energy Delay Product metric")
         ("eds", "use Energy SumDelay  metric")
-        ("en-perf-limit", "minimize energy while limiting performance loss")
-        ("en-perf-3", "alias for --en-perf-limit")
-        ("max-perf-loss", po::value<double>()->default_value(3.0),
-            "maximum accepted performance loss in percent (default: 3.0)")
+        ("max-perf-loss", po::value<double>(),
+            "minimize energy while losing at most this much performance, in percent")
         ("no-tuning", "run app only checking the power and energy consumption")
         ("persistent-kernel", "start tuning only after kernel activity stays present for about 2 seconds")
         ("log", "print one line per GPU search and at the start of each execution phase")
@@ -233,8 +262,30 @@ int main (int argc, char *argv[])
 #endif
     po::variables_map optionsMap;
     const int appStart = findAppStart(argc, argv);
-    po::store(po::parse_command_line(appStart, argv, desc), optionsMap);
-    po::notify(optionsMap);
+    try
+    {
+        // A misspelled option such as -gss would otherwise be taken for the application.
+        if (appStart < argc && argv[appStart][0] == '-' && std::string(argv[appStart - 1]) != "--")
+        {
+            throw std::invalid_argument("unrecognised option '" + std::string(argv[appStart])
+                                        + "'; DEPO options start with --");
+        }
+        for (int i = 1; i < appStart; ++i)
+        {
+            const std::string given(argv[i]);
+            const std::string arg = given.substr(0, given.find('='));
+            if (arg == "--en-perf-limit" || arg == "--en-perf-3")
+            {
+                throw std::invalid_argument(arg + " was removed; use --max-perf-loss <percent> alone, e.g. --max-perf-loss 3");
+            }
+        }
+        po::store(po::parse_command_line(appStart, argv, desc), optionsMap);
+        po::notify(optionsMap);
+    }
+    catch (const std::exception& e)
+    {
+        return rejectOptions(e);
+    }
 
     // print help and exit
     if (optionsMap.count("help"))
@@ -243,18 +294,45 @@ int main (int argc, char *argv[])
         return 1;
     }
     // read metric and search algorithm
-    std::tie(metric, search) = parseArgs(optionsMap);
-    const double maxPerformanceLossPercent = optionsMap["max-perf-loss"].as<double>();
-    if (maxPerformanceLossPercent < 0.0 || maxPerformanceLossPercent >= 100.0)
+    try
     {
-        std::cerr << "--max-perf-loss must be in range [0, 100).\n";
-        return 1;
+        std::tie(metric, search) = parseArgs(optionsMap);
+        if (optionsMap.count("max-perf-loss"))
+        {
+            rejectOtherMetricInConfig();
+        }
+    }
+    catch (const std::exception& e)
+    {
+        return rejectOptions(e);
+    }
+    const double maxPerformanceLossPercent = optionsMap.count("max-perf-loss")
+        ? optionsMap["max-perf-loss"].as<double>() : 0.0; // only used with the performance-loss limit
+    if (!(maxPerformanceLossPercent >= 0.0 && maxPerformanceLossPercent < 100.0))
+    {
+        return rejectOptions(std::invalid_argument("--max-perf-loss must be in range [0, 100)"));
     }
     const double maxPerformanceLoss = maxPerformanceLossPercent / 100.0;
     std::optional<std::vector<int>> gpuIDs;
     bool wantAsyncMultiGpu = false;
 #ifdef WITH_CUDA
-    gpuIDs = checkIfDeviceTypeIsGPU(optionsMap);
+    try
+    {
+        gpuIDs = checkIfDeviceTypeIsGPU(optionsMap);
+        const std::string counterName = optionsMap["perf-counter"].as<std::string>();
+        if (counterName == "kernels")
+            depoPerfCounterSource() = DepoPerfCounterSource::KERNELS;
+        else if (counterName == "graphs")
+            depoPerfCounterSource() = DepoPerfCounterSource::GRAPHS;
+        else if (counterName == "tokens")
+            depoPerfCounterSource() = DepoPerfCounterSource::TOKENS;
+        else
+            throw std::invalid_argument("--perf-counter must be kernels, graphs or tokens (got '" + counterName + "')");
+    }
+    catch (const std::exception& e)
+    {
+        return rejectOptions(e);
+    }
     wantAsyncMultiGpu = optionsMap.count("async") > 0;
     if (wantAsyncMultiGpu && gpuIDs.has_value() && gpuIDs->size() == 1)
     {
@@ -268,6 +346,20 @@ int main (int argc, char *argv[])
         return 1;
     }
 
+#ifdef WITH_CUDA
+    int directoryLock = -1; // held until DEPO ends
+    if (gpuIDs.has_value() && !lockDepoCounterDirectory(directoryLock))
+    {
+        std::cerr << "[DEPO] Another DEPO is running in this directory and their counter files would mix; "
+                  << "start this one in its own directory. The application was not started.\n";
+        return 1;
+    }
+#endif
+
+    // temporary fix
+    std::ofstream watchdog ("/proc/sys/kernel/nmi_watchdog", std::ios::out | std::ios::trunc);
+    watchdog << "0";
+    watchdog.close();
 
     std::shared_ptr<Device> device;
 #ifdef WITH_CUDA
@@ -290,19 +382,6 @@ int main (int argc, char *argv[])
             return 1;
         }
 
-        const std::string counterName = optionsMap["perf-counter"].as<std::string>();
-        if (counterName == "kernels")
-            depoPerfCounterSource() = DepoPerfCounterSource::KERNELS;
-        else if (counterName == "graphs")
-            depoPerfCounterSource() = DepoPerfCounterSource::GRAPHS;
-        else if (counterName == "tokens")
-            depoPerfCounterSource() = DepoPerfCounterSource::TOKENS;
-        else
-        {
-            std::cerr << "[DEPO] --perf-counter must be kernels, graphs or tokens (got '" << counterName << "').\n";
-            return 1;
-        }
-
         std::string path = readPathInfo();
         if (path == "")
         {
@@ -311,13 +390,16 @@ int main (int argc, char *argv[])
             return 1;
         }
 
+        // The counter files belong in DEPO's working directory, also when the app changes its own.
+        std::error_code ec;
+        const std::string cwd = std::filesystem::current_path(ec).string();
+        setenv("DEPO_COUNTER_DIR", cwd.c_str(), 1);
+
         if (depoPerfCounterSource() == DepoPerfCounterSource::TOKENS)
         {
             // No CUPTI injection: the app's vLLM front end writes tokens_count.<pid> into this directory.
             // token_counter/sitecustomize.py is loaded by every Python process started with this PYTHONPATH
             // and patches vLLM's OutputProcessor when (and only if) vLLM imports it.
-            std::error_code ec;
-            const std::string cwd = std::filesystem::current_path(ec).string();
             std::string pythonPath = path + "/token_counter";
             if (const char* old = getenv("PYTHONPATH"); old != nullptr && old[0] != '\0')
             {
@@ -325,7 +407,6 @@ int main (int argc, char *argv[])
             }
             setenv("PYTHONPATH", pythonPath.c_str(), 1);
             setenv("DEPO_TOKEN_COUNTER", "1", 1);
-            setenv("DEPO_COUNTER_DIR", cwd.c_str(), 1);
             setenv("DEPO_TOKEN_FLUSH_MS", "50", 0);
             unsetenv("CUDA_INJECTION64_PATH");
             std::cout << "[DEPO] --perf-counter tokens: work = generated tokens from vLLM (tokens_count.<pid> in "
@@ -419,6 +500,11 @@ int main (int argc, char *argv[])
     else
     {
         result = eco->runAppWithSearch(argv, metric, search, argc, maxPerformanceLoss);
+    }
+    if (appStartFailed())
+    {
+        std::cerr << "[DEPO] The application could not be started; no result is written.\n";
+        return 127;
     }
     ssout << std::fixed << std::setprecision(3)
          << "# Energy[J]\ttime[s]\tPower[W]\n"

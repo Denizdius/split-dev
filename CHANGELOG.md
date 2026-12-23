@@ -20,12 +20,15 @@ see the versioning policy in the README.
 - `tuningStartPowerRiseW` config parameter (default 5): power-rise fallback for starting tuning, now measured on the trigger GPU (GPU0 on multi-GPU) rather than the summed power.
 - `--async` re-measures the reference run before each GPU's search, so later GPUs are not compared against a reference taken while earlier GPUs were already capped.
 - DEPO restores the default power limits and stops the monitored app on SIGINT/SIGTERM (exit status 128+signal), also with `--keep-cap`.
-- DEPO `--poly`: polynomial fit search, ported from GitLab `akrz/plynomial_search_algorithm`. It measures 5 caps across the search range, fits quadratics of energy per instruction and instructions per second, and validates the predicted cap with one more window. It honours `testPhaseRepeats` and every metric, including `--en-perf-limit`.
-- `--en-perf-limit` now works with `--gss` and `--poly` (it no longer falls back to Linear Search).
+- DEPO `--poly`: polynomial fit search, ported from GitLab `akrz/plynomial_search_algorithm`. It measures 5 caps across the search range, fits quadratics of energy per instruction and instructions per second, and validates the predicted cap with one more window. It honours `testPhaseRepeats` and every metric, including the performance-loss limit.
+- The performance-loss limit now works with `--gss` and `--poly` (it no longer falls back to Linear Search).
 - `configs/llm_vllm.yaml` profile for vLLM/LLM runs (`tuningStartDelaySec: 60`).
 
 ### Changed
 
+- `--max-perf-loss P` selects the energy metric with a performance-loss limit of P percent. `--en-perf-limit` and `--en-perf-3` are removed; DEPO stops and names the new option. Combining the limit with `--edp`, `--eds` or `targetMetric: 1`/`2` in `config.yaml` is an error.
+- With `--gpu`, a second DEPO started in the same directory stops with a message, because the two would mix their counter files.
+- A wrong DEPO option stops DEPO with a message that says what is wrong, before the application starts.
 - Added CMake project version metadata (`0.1.0`) and documented the `vMAJOR.MINOR.PATCH`
   release tag convention.
 - Made CUDA an explicit, default-on CMake option, added an XPU/CUDA mutual-exclusion check,
@@ -34,6 +37,12 @@ see the versioning policy in the README.
 
 ### Fixed
 
+- `kernels` and `graphs` counts are no longer lost when the application changes its working directory.
+- The CUPTI injection no longer prepares an unused profiler, which could end the application on a GPU it does not know.
+- Ctrl-C with `--no-tuning` no longer waits 10 s after the application has ended. Workers that outlive its main process get up to 10 s to finish, now also while tuning and when the main process ends with an error code. Workers that ended but were not cleaned up by the system are no longer waited for.
+- DEPO no longer deletes other programs' `*.tmp` files from its working directory at start.
+- An application that cannot be started now makes DEPO exit with 127, instead of running a second copy of DEPO and exiting with 0. No energy/time row is written for it.
+- `repeatTuningPeriodInSec` above 2147 no longer overflows, which made DEPO search without ever holding a cap.
 - Linear search and GSS keep their micro-unit values in 64-bit integers, so ranges above about 2147 units (MHz in clock-cap mode) no longer overflow.
 - Fixed several worker processes overwriting one `kernels_count` file: the CUPTI injection now writes `kernels_count.<pid>` per process and DEPO sums them.
 - Updated the README to refer to the actual `config.yaml` configuration file.

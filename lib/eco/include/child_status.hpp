@@ -18,6 +18,14 @@
 
 #include <atomic>
 #include <cerrno>
+#include <csignal>
+#include <filesystem>
+#include <fstream>
+#include <new>
+#include <sstream>
+#include <string>
+#include <system_error>
+#include <sys/mman.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 
@@ -37,6 +45,49 @@ inline void recordChildExit(int rawStatus)
 {
     if (WIFEXITED(rawStatus)) g_lastChildExitCode.store(WEXITSTATUS(rawStatus));
     else if (WIFSIGNALED(rawStatus)) g_lastChildExitCode.store(128 + WTERMSIG(rawStatus));
+}
+
+/// True if a process of group \p pgid still runs. Unlike kill(-pgid, 0), this does not count zombies, which
+/// stay in the group for good where PID 1 does not reap orphans (some containers).
+inline bool hasLiveProcessInGroup(pid_t pgid)
+{
+    if (kill(-pgid, 0) != 0) return false;
+    bool readAny = false;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it("/proc", ec), end; !ec && it != end; it.increment(ec))
+    {
+        std::ifstream in(it->path() / "stat");
+        std::string stat;
+        std::getline(in, stat, '\0'); // the whole file: the name may contain a newline
+        const auto nameEnd = stat.rfind(')');
+        if (nameEnd == std::string::npos) continue;
+        // "<pid> (<name>) <state> <ppid> <pgrp> ... <num_threads> ..."; the name may contain brackets
+        std::istringstream rest(stat.substr(nameEnd + 1));
+        char state = 0;
+        pid_t ppid = 0, group = 0;
+        if (!(rest >> state >> ppid >> group)) continue;
+        readAny = true;
+        if (group != pgid) continue;
+        std::string skipped;
+        for (int i = 0; i < 14; ++i) rest >> skipped; // fields 6 to 19
+        long threads = 0;
+        rest >> threads;
+        // 'Z' with more than one thread: only the main thread has ended, the process still works.
+        if ((state != 'Z' && state != 'X') || threads > 1) return true;
+    }
+    return !readAny; // /proc not readable: assume it still runs
+}
+
+/// Set by the forked child when the app could not be started, so it is not mistaken for an app that ran
+/// and returned 127 itself. In shared memory: call it once before fork().
+inline std::atomic<bool>& appStartFailed()
+{
+    static std::atomic<bool>* const flag = [] {
+        void* p = mmap(nullptr, sizeof(std::atomic<bool>), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) throw std::bad_alloc();
+        return new (p) std::atomic<bool>(false);
+    }();
+    return *flag;
 }
 
 inline int lastChildExitCode() { return g_lastChildExitCode.load(); }

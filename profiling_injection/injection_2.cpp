@@ -322,6 +322,7 @@ static std::atomic<long long> lastFlushNs(0);
 static long long flushIntervalNs = 50LL * 1000 * 1000;
 static unsigned long long flushEveryKernels = 0; // 0 = disabled (INJECTION_KERNEL_COUNT)
 static mutex flushMutex;
+static string counterDir; // DEPO_COUNTER_DIR with a trailing '/'; empty = the app's working directory
 
 static long long
 NowNs()
@@ -341,6 +342,11 @@ ReadFlushConfig()
         {
             flushIntervalNs = static_cast<long long>(v) * 1000LL * 1000LL;
         }
+    }
+    const char *dir = getenv("DEPO_COUNTER_DIR");
+    if (dir != NULL && dir[0] != '\0')
+    {
+        counterDir = string(dir) + "/";
     }
     const char *n = getenv("INJECTION_KERNEL_COUNT");
     if (n != NULL)
@@ -388,7 +394,7 @@ static void
 FlushCounterFiles()
 {
     const std::string pid = std::to_string(DepoCounterPid());
-    WriteCounterFileAtomic(std::string("kernels_count.") + pid, globalCounter.load(std::memory_order_relaxed));
+    WriteCounterFileAtomic(counterDir + "kernels_count." + pid, globalCounter.load(std::memory_order_relaxed));
     for (int i = 0; i < kMaxDevices; ++i)
     {
         if (!deviceKeyKnown[i].load(std::memory_order_acquire))
@@ -402,7 +408,7 @@ FlushCounterFiles()
         }
         std::string key = deviceBusKey[i];
         std::replace(key.begin(), key.end(), ':', '-');
-        WriteCounterFileAtomic(std::string("kernels_gpu_") + key + "." + pid, c);
+        WriteCounterFileAtomic(counterDir + "kernels_gpu_" + key + "." + pid, c);
     }
 }
 
@@ -742,14 +748,8 @@ ProfilerCallbackHandler(
 
             RUNTIME_API_CALL(cudaGetDeviceProperties(&(data.deviceProp), data.deviceId));
 
-            // Initialize profiler API and test device compatibility
-            InitializeState();
-            CUpti_Profiler_DeviceSupported_Params params = { CUpti_Profiler_DeviceSupported_Params_STRUCT_SIZE };
-            params.cuDevice = data.deviceId;
-            params.api = CUPTI_PROFILER_RANGE_PROFILING;
-            CUPTI_API_CALL(cuptiProfilerDeviceSupported(&params));
-
-            // If valid for profiling, set up profiler and save to shared structure
+            // DEPO only counts launches. The profiler setup of the original NVIDIA sample is not run: it was
+            // never used here, and it ended the app on GPUs it does not know.
             std::unique_lock<mutex> ctxLock(ctxDataMutex);
 
             // Record CUDA ordinal and PCI bus ID key for DEPO per-GPU kernel counts (independent of profiler support).
@@ -763,57 +763,6 @@ ProfilerCallbackHandler(
                          static_cast<unsigned>(data.deviceProp.pciDeviceID));
                 deviceBusKey[data.deviceId] = keyBuf;
                 deviceKeyKnown[data.deviceId].store(true, std::memory_order_release);
-            }
-
-            if (params.isSupported == CUPTI_PROFILER_CONFIGURATION_SUPPORTED)
-            {
-                // Update shared structures
-                contextData[ctx] = data;
-                InitializeContextData(contextData[ctx]);
-            }
-            else
-            {
-                if (contextData.count(ctx))
-                {
-                    // Update shared structures
-                    contextData.erase(ctx);
-                }
-
-                cerr << "libinjection: Unable to profile context on device " << data.deviceId << endl;
-
-                if (params.architecture == CUPTI_PROFILER_CONFIGURATION_UNSUPPORTED)
-                {
-                    cerr << "\tdevice architecture is not supported" << endl;
-                }
-
-                if (params.sli == CUPTI_PROFILER_CONFIGURATION_UNSUPPORTED)
-                {
-                    cerr << "\tdevice sli configuration is not supported" << endl;
-                }
-
-                if (params.vGpu == CUPTI_PROFILER_CONFIGURATION_UNSUPPORTED)
-                {
-                    cerr << "\tdevice vgpu configuration is not supported" << endl;
-                }
-                else if (params.vGpu == CUPTI_PROFILER_CONFIGURATION_DISABLED)
-                {
-                    cerr << "\tdevice vgpu configuration disabled profiling support" << endl;
-                }
-
-                if (params.confidentialCompute == CUPTI_PROFILER_CONFIGURATION_UNSUPPORTED)
-                {
-                    cerr << "\tdevice confidential compute configuration is not supported" << endl;
-                }
-
-                if (params.cmp == CUPTI_PROFILER_CONFIGURATION_UNSUPPORTED)
-                {
-                    ::std::cerr << "\tNVIDIA Crypto Mining Processors (CMP) are not supported" << ::std::endl;
-                }
-
-                if (params.wsl == CUPTI_PROFILER_CONFIGURATION_UNSUPPORTED)
-                {
-                    ::std::cerr << "\tWSL is not supported" << ::std::endl;
-            }
             }
             ctxLock.unlock();
         }
