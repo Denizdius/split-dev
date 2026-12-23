@@ -27,6 +27,7 @@ see the versioning policy in the README.
 ### Changed
 
 - `--max-perf-loss P` selects the energy metric with a performance-loss limit of P percent. `--en-perf-limit` and `--en-perf-3` are removed; DEPO stops and names the new option. Combining the limit with `--edp`, `--eds` or `targetMetric: 1`/`2` in `config.yaml` is an error.
+- With `--gpu`, a second DEPO started in the same directory stops with a message, because the two would mix their counter files.
 - A wrong DEPO option stops DEPO with a message that says what is wrong, before the application starts.
 - Added CMake project version metadata (`0.1.0`) and documented the `vMAJOR.MINOR.PATCH`
   release tag convention.
@@ -38,9 +39,9 @@ see the versioning policy in the README.
 
 - `kernels` and `graphs` counts are no longer lost when the application changes its working directory.
 - The CUPTI injection no longer prepares an unused profiler, which could end the application on a GPU it does not know.
-- Ctrl-C with `--no-tuning` no longer waits 10 s after the application has ended. Workers that outlive its main process get up to 10 s to finish, now also while tuning.
+- Ctrl-C with `--no-tuning` no longer waits 10 s after the application has ended. Workers that outlive its main process get up to 10 s to finish, now also while tuning and when the main process ends with an error code. Workers that ended but were not cleaned up by the system are no longer waited for.
 - DEPO no longer deletes other programs' `*.tmp` files from its working directory at start.
-- An application that cannot be started now makes DEPO exit with 127, instead of running a second copy of DEPO and exiting with 0.
+- An application that cannot be started now makes DEPO exit with 127, instead of running a second copy of DEPO and exiting with 0. No energy/time row is written for it.
 - `repeatTuningPeriodInSec` above 2147 no longer overflows, which made DEPO search without ever holding a cap.
 - Linear search and GSS keep their micro-unit values in 64-bit integers, so ranges above about 2147 units (MHz in clock-cap mode) no longer overflow.
 - Fixed several worker processes overwriting one `kernels_count` file: the CUPTI injection now writes `kernels_count.<pid>` per process and DEPO sums them.

@@ -148,7 +148,7 @@ void Eco::installSignalHandling()
                     const pid_t r = waitpid(child, &raw, WNOHANG);
                     // ECHILD: the main thread has already reaped the app.
                     reaped = reaped || r == child || (r < 0 && errno == ECHILD);
-                    if (reaped && kill(-child, 0) != 0) break; // no worker left either
+                    if (reaped && !hasLiveProcessInGroup(child)) break; // no worker left either
                     usleep(100 * 1000);
                 }
                 if (kill(-child, 0) == 0)
@@ -242,6 +242,7 @@ void Eco::singleAppRunAndPowerSample(char* const* argv) {
         perror("open");
         std::abort();
     }
+    appStartFailed().store(false);
     pid_t childProcId = fork();
 
     if (childProcId < 0)
@@ -284,6 +285,8 @@ void Eco::singleAppRunAndPowerSample(char* const* argv) {
                 int exitCode = WEXITSTATUS(status);
                 if (exitCode != 0)
                 {
+                    // Ctrl-C: the signal watcher still gives the workers time to finish, then ends DEPO.
+                    while (isTerminationRequested()) pause();
                     // child process failed for some reason so we may stop the STEP application
                     std::cout << "Terminating StEP due to unsuccesful monitored app execution (exit code: " << exitCode << ")\n";
                     g_monitoredChild.store(0);
@@ -651,6 +654,7 @@ void Eco::mainAppProcess(char* const* argv, int& stdoutFileDescriptor)
     pthread_sigmask(SIG_UNBLOCK, &unblock, nullptr);
 
     int execStatus = execvp(argv[1], argv+1);
+    appStartFailed().store(true);
     validateExecStatus(execStatus);
     // Only reached when the app could not be started. This is still a copy of DEPO: returning would
     // run the rest of DEPO a second time and hide the failure. 127 = command not found (shell convention).
@@ -689,6 +693,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
 
     double waitTime = 0.0, testTime = 0.0;
     long long bestResultCapInMicroWatts = -1;
+    appStartFailed().store(false);
     pid_t childProcId = fork();
     if (childProcId > 0) setpgid(childProcId, childProcId); // same as the child does; avoids a race
     g_monitoredChild.store(childProcId > 0 ? childProcId : 0);

@@ -47,10 +47,13 @@ class WrongOptions(unittest.TestCase):
     def test_limit_with_other_metric(self):
         for metric in ("--edp", "--eds"):
             self.assert_rejected([metric, "--max-perf-loss", "5"], "energy metric only")
+            self.assert_rejected(["--no-tuning", metric, "--max-perf-loss", "5"], "energy metric only")
 
     def test_limit_with_other_metric_in_config(self):
         for metric in (1, 2):
             self.assert_rejected(["--max-perf-loss", "5"], "config.yaml has targetMetric: %d" % metric,
+                                 config="targetMetric: %d\n" % metric)
+            self.assert_rejected(["--no-tuning", "--max-perf-loss", "5"], "config.yaml has targetMetric: %d" % metric,
                                  config="targetMetric: %d\n" % metric)
 
 

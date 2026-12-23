@@ -41,6 +41,12 @@ parseArgs(po::variables_map& map)
     auto search = SearchType::LINEAR_SEARCH;
     auto metric = TargetMetric::MIN_E;
 
+    const bool perfLimit = map.count("max-perf-loss") > 0;
+    if (perfLimit && (map.count("edp") || map.count("eds")))
+    {
+        throw std::invalid_argument("--max-perf-loss works with the energy metric only; "
+                                    "remove it or remove --edp/--eds");
+    }
     if (map.count("no-tuning"))
     {
         std::cout << "Running application with power and energy consumption monitoring only.\n";
@@ -68,12 +74,6 @@ parseArgs(po::variables_map& map)
         else
         {
             std::cout << "Using Linear Search algorithm by default.\n";
-        }
-        const bool perfLimit = map.count("max-perf-loss") > 0;
-        if (perfLimit && (map.count("edp") || map.count("eds")))
-        {
-            throw std::invalid_argument("--max-perf-loss works with the energy metric only; "
-                                        "remove it or remove --edp/--eds");
         }
         if (perfLimit)
         {
@@ -297,7 +297,7 @@ int main (int argc, char *argv[])
     try
     {
         std::tie(metric, search) = parseArgs(optionsMap);
-        if (metric == TargetMetric::MIN_E_WITH_PERF_LIMIT)
+        if (optionsMap.count("max-perf-loss"))
         {
             rejectOtherMetricInConfig();
         }
@@ -345,6 +345,16 @@ int main (int argc, char *argv[])
         std::cerr << "[DEPO] No application command given.\n";
         return 1;
     }
+
+#ifdef WITH_CUDA
+    int directoryLock = -1; // held until DEPO ends
+    if (gpuIDs.has_value() && !lockDepoCounterDirectory(directoryLock))
+    {
+        std::cerr << "[DEPO] Another DEPO is running in this directory and their counter files would mix; "
+                  << "start this one in its own directory. The application was not started.\n";
+        return 1;
+    }
+#endif
 
     // temporary fix
     std::ofstream watchdog ("/proc/sys/kernel/nmi_watchdog", std::ios::out | std::ios::trunc);
@@ -490,6 +500,11 @@ int main (int argc, char *argv[])
     else
     {
         result = eco->runAppWithSearch(argv, metric, search, argc, maxPerformanceLoss);
+    }
+    if (appStartFailed())
+    {
+        std::cerr << "[DEPO] The application could not be started; no result is written.\n";
+        return 127;
     }
     ssout << std::fixed << std::setprecision(3)
          << "# Energy[J]\ttime[s]\tPower[W]\n"

@@ -16,10 +16,13 @@
 
 #pragma once
 
+#include <cerrno>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <sys/file.h>
 #include <system_error>
 
 // Kernel counter files written by the CUPTI injection library (flushed periodically, atomically via rename):
@@ -144,6 +147,14 @@ inline unsigned long long sumDepoPerfCounterFiles()
 inline unsigned long long sumDepoPerGpuKernelCountFiles(const std::string& busKey)
 {
     return sumDepoKernelCountFilesWithPrefix("kernels_gpu_" + busKey);
+}
+
+/// One DEPO per directory: a second one would delete and add up the counter files of the first.
+/// Holds the lock until the process ends or closes \p fd. False only if another process holds it.
+inline bool lockDepoCounterDirectory(int& fd)
+{
+    fd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC); // not inherited by the application
+    return fd < 0 || flock(fd, LOCK_EX | LOCK_NB) == 0 || errno != EWOULDBLOCK;
 }
 
 inline void clearDepoKernelCounterFiles()

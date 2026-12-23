@@ -57,6 +57,15 @@ int main()
     CHECK(sumDepoKernelCountFiles() == 0ULL);
     CHECK(sumDepoPerGpuKernelCountFiles("0000-65-00") == 0ULL);
 
+    // One DEPO per directory.
+    int first = -1, second = -1;
+    CHECK(lockDepoCounterDirectory(first));
+    CHECK(!lockDepoCounterDirectory(second));
+    close(first);
+    close(second);
+    CHECK(lockDepoCounterDirectory(first));
+    close(first);
+
     fs::current_path(fs::temp_directory_path());
     fs::remove_all(dir);
     return TEST_RESULT();
