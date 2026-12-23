@@ -27,20 +27,36 @@ static double prefillStepTime(double mhz) { return 0.1 + 0.9 / ratio(mhz); } // 
 static double decodeStepTime(double mhz) { return 0.7 + 0.3 / ratio(mhz); }  // relative; mostly memory
 static double decodeWatts(double mhz) { return 50.0 + 100.0 * std::pow(ratio(mhz), 3.0); }
 
+static constexpr double SECONDS_PER_REQUEST = 0.01; // relative to a decode step
+
 // A batch of long prompts: prefill steps of 8192 tokens, then decode steps, and again.
 struct Workload
 {
     double prefillStepS, decodeStepS; // at full clock
     int prefillSteps, decodeSteps;    // per batch
+    int requests {8};                 // running after prefill; they finish one by one until a quarter is left
+
+    double running(int decodeStep) const { return requests * (1.0 - 0.75 * decodeStep / decodeSteps); }
+    double decodeRequests() const
+    {
+        double sum = 0.0;
+        for (int i = 0; i < decodeSteps; ++i) sum += std::round(running(i));
+        return sum;
+    }
+    // Every running request adds to the time of a step, whatever the clock.
+    double decodeSeconds(double mhz) const
+    {
+        return decodeStepS * (decodeSteps * decodeStepTime(mhz) + SECONDS_PER_REQUEST * decodeRequests());
+    }
 
     double seconds(double mhz) const
     {
-        return prefillSteps * prefillStepS * prefillStepTime(mhz) + decodeSteps * decodeStepS * decodeStepTime(mhz);
+        return prefillSteps * prefillStepS * prefillStepTime(mhz) + decodeSeconds(mhz);
     }
     double joules(double mhz) const
     {
         return decodeWatts(mhz) * (PREFILL_POWER * prefillSteps * prefillStepS * prefillStepTime(mhz)
-                                   + decodeSteps * decodeStepS * decodeStepTime(mhz));
+                                   + decodeSeconds(mhz));
     }
     double timeRatio(double mhz) const { return seconds(mhz) / seconds(MAX_MHZ); }
     double energyRatio(double mhz) const { return joules(mhz) / joules(MAX_MHZ); }
@@ -48,6 +64,7 @@ struct Workload
 
 static const Workload LONG_PROMPTS {0.10, 0.008, 20, 60}; // ~80% prefill time, like RULER
 static const Workload SHORT_PROMPTS {0.10, 0.008, 5, 160}; // ~28% prefill time, like LongBench
+static const Workload BIG_BATCH {0.10, 0.008, 1, 1300, 128}; // 18 s of decode per batch: windows see very different numbers of requests, like Alpaca
 
 // Every prefill step also generates tokens for the requests that already run, as vLLM's chunked prefill does.
 class PhaseDevice : public Device
@@ -89,7 +106,8 @@ private:
         while (left > 0.0)
         {
             const bool prefill = step_ < work_.prefillSteps;
-            const double full = prefill ? work_.prefillStepS * prefillStepTime(cap_) : work_.decodeStepS * decodeStepTime(cap_);
+            const double full = prefill ? work_.prefillStepS * prefillStepTime(cap_) : work_.decodeStepS
+                * (decodeStepTime(cap_) + SECONDS_PER_REQUEST * std::round(work_.running(step_ - work_.prefillSteps)));
             const double used = std::min(left, stepLeft_ * full);
             stepLeft_ -= used / full;
             stepRun_ += used;
@@ -98,7 +116,8 @@ private:
             left -= used;
             if (stepLeft_ > 1e-9) break;
             if (prefill) { steps_.prefillSeconds += stepRun_; steps_.promptTokens += 8192; tokens_ += 4; }
-            else { steps_.decodeSeconds += stepRun_; steps_.decodeSteps += 1; tokens_ += 8; }
+            else { steps_.decodeSeconds += stepRun_; steps_.decodeSteps += 1;
+                steps_.decodeRequests += std::round(work_.running(step_ - work_.prefillSteps)); tokens_ += 8; }
             step_ = (step_ + 1) % (work_.prefillSteps + work_.decodeSteps);
             stepLeft_ = 1.0;
             stepRun_ = 0.0;
@@ -119,13 +138,13 @@ private:
 };
 
 // A window with exact numbers, as if measured at this clock with this much of each phase.
-static PowAndPerfResult window(double mhz, double prefillSteps, double decodeSteps)
+static PowAndPerfResult window(double mhz, double prefillSteps, double decodeSteps, double running)
 {
     PowAndPerfResult result;
     result.appliedPowerCapInWatts_ = mhz;
     const double prefill = prefillSteps * 0.10 * prefillStepTime(mhz);
-    const double decode = decodeSteps * 0.008 * decodeStepTime(mhz);
-    result.phaseSteps_ = {prefill, prefillSteps * 8192, decode, decodeSteps};
+    const double decode = decodeSteps * 0.008 * (decodeStepTime(mhz) + SECONDS_PER_REQUEST * running);
+    result.phaseSteps_ = {prefill, prefillSteps * 8192, decode, decodeSteps, decodeSteps * running};
     result.periodInSeconds_ = prefill + decode;
     result.instructionsCount_ = 4 * prefillSteps + 8 * decodeSteps;
     result.energyInJoules_ = decodeWatts(mhz) * (PREFILL_POWER * prefill + decode);
@@ -145,15 +164,16 @@ static bool near(double value, double expected, double tolerance)
 
 static void testModel()
 {
-    const auto reference = window(MAX_MHZ, 20, 60);
-    const std::vector<PowAndPerfResult> tests {window(2300, 0, 300), window(2000, 30, 0), window(1900, 10, 100)};
+    const auto reference = window(MAX_MHZ, 20, 60, 120);
+    // One phase only, and very different numbers of running requests.
+    const std::vector<PowAndPerfResult> tests {window(2300, 0, 300, 40), window(2000, 30, 0, 0), window(1900, 10, 100, 128), window(2500, 0, 200, 90)};
 
-    for (const auto& work : {LONG_PROMPTS, SHORT_PROMPTS})
+    for (const auto& work : {LONG_PROMPTS, SHORT_PROMPTS, BIG_BATCH})
     {
         PhaseModel model;
         model.start(reference, SUSTAINED_MHZ);
         for (const auto& test : tests) model.addWindow(test);
-        model.setWork({0.0, work.prefillSteps * 8192.0, 0.0, static_cast<double>(work.decodeSteps)});
+        model.setWork({0.0, work.prefillSteps * 8192.0, 0.0, static_cast<double>(work.decodeSteps), work.decodeRequests()});
 
         CHECK(near(model.prefillPowerRatio(), PREFILL_POWER, 1e-6));
         // Every window gives the job's time and energy, also those that saw only one phase.
@@ -172,11 +192,11 @@ static void testModel()
 
     // Prefill only before the search: its speed then follows the clock.
     {
-        const auto decodeReference = window(MAX_MHZ, 0, 300);
+        const auto decodeReference = window(MAX_MHZ, 0, 300, 8);
         PhaseModel model;
         model.start(decodeReference, SUSTAINED_MHZ);
-        model.addWindow(window(1400, 0, 300));
-        model.setWork({2.0, 20 * 8192.0, 2.4, 300});
+        model.addWindow(window(1400, 0, 300, 8));
+        model.setWork({2.0, 20 * 8192.0, 2.4, 300, 2400});
         CHECK(near(model.prefillSeconds(MAX_MHZ), 2.0, 1e-9));
         CHECK(near(model.prefillSeconds(1400), 4.0, 1e-9));
     }
@@ -215,7 +235,7 @@ static double search(const Workload& work, TargetMetric metric, SearchType type)
     writeConfig();
     Eco eco(std::make_shared<PhaseDevice>(work));
     CHECK(eco.enablePhaseAware());
-    char name[] = "test", app[] = "sleep", seconds[] = "20";
+    char name[] = "test", app[] = "sleep", seconds[] = "24";
     char* argv[] = {name, app, seconds, nullptr};
     eco.runAppWithSearch(argv, metric, type, 3, 0.1);
     return eco.lastPerGpuCapsWatts().empty() ? 0.0 : eco.lastPerGpuCapsWatts().front();
@@ -258,6 +278,8 @@ int main()
         {"long prompts, EDS, polynomial", [&](const char* n) { testSearch(n, LONG_PROMPTS, TargetMetric::MIN_M_PLUS, SearchType::POLYNOMIAL_SEARCH); }},
         {"short prompts, energy", [&](const char* n) { testSearch(n, SHORT_PROMPTS, TargetMetric::MIN_E, GSS); }},
         {"short prompts, EDS", [&](const char* n) { testSearch(n, SHORT_PROMPTS, TargetMetric::MIN_M_PLUS, GSS); }},
+        {"big batch, EDS", [&](const char* n) { testSearch(n, BIG_BATCH, TargetMetric::MIN_M_PLUS, GSS); }},
+        {"big batch, energy", [&](const char* n) { testSearch(n, BIG_BATCH, TargetMetric::MIN_E, GSS); }},
         {"short prompts, 10% limit", [&](const char* n) { testSearch(n, SHORT_PROMPTS, TargetMetric::MIN_E_WITH_PERF_LIMIT, GSS); }},
     };
     // The searches mostly sleep, so all of them run at once, each in its own process and directory.

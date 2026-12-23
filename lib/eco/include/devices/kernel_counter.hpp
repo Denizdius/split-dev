@@ -36,7 +36,8 @@
 //                                        written by the same counter for decode-only windows (DEPO_PROMPT_STATE=1)
 //   decode_steps.<pid>                   lines "<running requests> <decode steps> <seconds>", cumulative, written by the
 //                                        same counter for load-corrected speed (DEPO_DECODE_STEPS=1)
-//   phase_steps.<pid>                    "<prefill seconds> <prompt tokens> <decode seconds> <decode steps>", cumulative,
+//   phase_steps.<pid>                    "<prefill seconds> <prompt tokens> <decode seconds> <decode steps>
+//                                        <running requests summed over the decode steps>", cumulative,
 //                                        written by vLLM's engine process for --phase-aware (DEPO_PHASE_STEPS=1)
 // Each process writes its own files so workers cannot overwrite each other.
 // DEPO sums those files. A missing directory or a half-written file contributes nothing; *.tmp files are ignored.
@@ -222,7 +223,7 @@ inline PhaseSteps readDepoPhaseStepFiles()
         }
         std::ifstream in(it->path());
         PhaseSteps one;
-        if (in >> one.prefillSeconds >> one.promptTokens >> one.decodeSeconds >> one.decodeSteps)
+        if (in >> one.prefillSeconds >> one.promptTokens >> one.decodeSeconds >> one.decodeSteps >> one.decodeRequests)
         {
             sum = sum + one;
         }

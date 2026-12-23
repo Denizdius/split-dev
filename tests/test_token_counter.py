@@ -215,8 +215,8 @@ def check_phase_steps():
                "vllm/v1/core/sched/scheduler.py": SCHEDULER}
     res, _ = run_app(PHASE_STEPS_APP, package, DEPO_PHASE_STEPS="1")
     assert res.returncode == 0, res.stderr
-    prefill_s, prompt, decode_s, steps = (float(v) for v in res.stdout.split())
-    assert (prompt, steps) == (8192 + 8191 + 500, 4), res.stdout
+    prefill_s, prompt, decode_s, steps, requests = (float(v) for v in res.stdout.split())
+    assert (prompt, steps, requests) == (8192 + 8191 + 500, 4, 7), res.stdout
     assert abs(prefill_s - 0.3) < 0.05 and abs(decode_s - 0.2) < 0.05, res.stdout
 
     # An engine process forked after this one already ran an engine still writes its own file.

@@ -8,6 +8,7 @@ struct PhaseSteps
     double promptTokens {0.0};
     double decodeSeconds {0.0};
     double decodeSteps {0.0};
+    double decodeRequests {0.0}; // running requests, summed over the decode steps
 
     double seconds() const { return prefillSeconds + decodeSeconds; }
 };
@@ -15,14 +16,16 @@ struct PhaseSteps
 inline PhaseSteps operator+(const PhaseSteps& a, const PhaseSteps& b)
 {
     return {a.prefillSeconds + b.prefillSeconds, a.promptTokens + b.promptTokens,
-            a.decodeSeconds + b.decodeSeconds, a.decodeSteps + b.decodeSteps};
+            a.decodeSeconds + b.decodeSeconds, a.decodeSteps + b.decodeSteps,
+            a.decodeRequests + b.decodeRequests};
 }
 
 /// Steps finished between two readings of the cumulative counter.
 inline PhaseSteps operator-(const PhaseSteps& now, const PhaseSteps& before)
 {
     return {now.prefillSeconds - before.prefillSeconds, now.promptTokens - before.promptTokens,
-            now.decodeSeconds - before.decodeSeconds, now.decodeSteps - before.decodeSteps};
+            now.decodeSeconds - before.decodeSeconds, now.decodeSteps - before.decodeSteps,
+            now.decodeRequests - before.decodeRequests};
 }
 
 // Power readings of a window against the share of prefill (0 to 1) at that moment, kept as sums

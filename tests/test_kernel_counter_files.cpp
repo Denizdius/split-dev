@@ -62,11 +62,11 @@ int main()
 
     // Prefill and decode steps, summed over processes; an incomplete file is ignored.
     CHECK(readDepoPhaseStepFiles().seconds() == 0.0);
-    writeFile("phase_steps.1", "1.5 8192 0.25 30");
-    writeFile("phase_steps.2", "0.5 100 0.25 2");
+    writeFile("phase_steps.1", "1.5 8192 0.25 30 240");
+    writeFile("phase_steps.2", "0.5 100 0.25 2 16");
     writeFile("phase_steps.3", "0.5 100");
     const auto phases = readDepoPhaseStepFiles();
-    CHECK(phases.prefillSeconds == 2.0 && phases.promptTokens == 8292.0 && phases.decodeSeconds == 0.5 && phases.decodeSteps == 32.0);
+    CHECK(phases.prefillSeconds == 2.0 && phases.promptTokens == 8292.0 && phases.decodeSeconds == 0.5 && phases.decodeSteps == 32.0 && phases.decodeRequests == 256.0);
 
     clearDepoKernelCounterFiles();
     CHECK(readDepoPhaseStepFiles().seconds() == 0.0);

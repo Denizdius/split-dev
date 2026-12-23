@@ -24,7 +24,8 @@ purely decoded count: a step in which a request got its first token and the step
 it are left out. Step times are differences of the engine's own timestamps.
 
 With ``DEPO_PHASE_STEPS=1`` (DEPO's ``--phase-aware``) vLLM's engine process also writes ``phase_steps.<pid>``:
-"<prefill seconds> <prompt tokens> <decode seconds> <decode steps>", cumulative. It wraps vLLM's
+"<prefill seconds> <prompt tokens> <decode seconds> <decode steps> <running requests summed over the decode
+steps>", cumulative. It wraps vLLM's
 ``Scheduler``, which knows what every step contains, so a long prompt split over several steps, or mixed
 with requests that already generate, is recognised as prefill.
 
@@ -44,7 +45,7 @@ import weakref
 TARGET_MODULE = "vllm.v1.engine.output_processor"
 SCHEDULER_MODULE = "vllm.v1.core.sched.scheduler"
 PREFILL_SHARE = 0.1  # a step with more than this share of prompt tokens is a prefill step
-NO_PHASES = (0.0, 0, 0.0, 0)
+NO_PHASES = (0.0, 0, 0.0, 0, 0)
 
 _count = 0
 _lock = threading.Lock()
@@ -62,7 +63,7 @@ _processors = weakref.WeakSet()
 _decode_steps = False
 _steps = {}  # running requests -> (steps, seconds)
 _phase_steps = False
-_phases = NO_PHASES  # prefill seconds, prompt tokens, decode seconds, decode steps
+_phases = NO_PHASES  # prefill seconds, prompt tokens, decode seconds, decode steps, their running requests
 _step_start = None  # when the engine step in progress started; None = idle
 _recent = []  # last two engine steps: [timestamp, running requests, had a first token]
 
@@ -120,7 +121,7 @@ def _writer_loop():
                 last_steps = steps
         phases = _phases
         if phases != last_phases:
-            _write_atomic(os.path.join(_counter_dir, "phase_steps.%d" % os.getpid()), "%.6f %d %.6f %d" % phases)
+            _write_atomic(os.path.join(_counter_dir, "phase_steps.%d" % os.getpid()), "%.6f %d %.6f %d %d" % phases)
             last_phases = phases
         if value != last:
             _write_atomic(_counter_path(), value)
@@ -277,11 +278,12 @@ def _count_phase_step(scheduled_tokens):
     seconds = now - _step_start
     _step_start = now  # steps follow each other without a gap while there are requests
     prompt = sum(n for n in scheduled_tokens.values() if n > 1)
-    prefill_s, prompt_tokens, decode_s, decode_steps = _phases
+    prefill_s, prompt_tokens, decode_s, decode_steps, decode_requests = _phases
     if prompt > PREFILL_SHARE * total:
-        _phases = (prefill_s + seconds, prompt_tokens + prompt, decode_s, decode_steps)
+        _phases = (prefill_s + seconds, prompt_tokens + prompt, decode_s, decode_steps, decode_requests)
     else:
-        _phases = (prefill_s, prompt_tokens, decode_s + seconds, decode_steps + 1)
+        _phases = (prefill_s, prompt_tokens, decode_s + seconds, decode_steps + 1,
+                   decode_requests + len(scheduled_tokens))
 
 
 def _start_over_after_fork():

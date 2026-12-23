@@ -1,6 +1,8 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <vector>
 
 #include "data_structures/power_and_perf_result.hpp"
@@ -20,6 +22,8 @@
 //    a is the part that does not depend on the clock (memory), b the part that does (compute). A window
 //    without one of the phases needs no special case: that phase comes from the other windows,
 //    or from before the search if no window saw it.
+//    Decode steps also take longer with more running requests, which change a lot inside a batch. So their
+//    fit has a third part, c x running requests, and every cap is scored at the average number of the job.
 //  - q: one number, learned from how power moves with the share of prefill inside the windows.
 //  - Decode power: the window's average power with the effect of its prefill share taken out.
 class PhaseModel
@@ -41,12 +45,12 @@ class PhaseModel
 
     double prefillSeconds(double cap) const
     {
-        return work_.promptTokens * secondsPerUnit(cap, &PhaseSteps::prefillSeconds, &PhaseSteps::promptTokens);
+        return work_.promptTokens * secondsPerUnit(cap, &PhaseSteps::prefillSeconds, &PhaseSteps::promptTokens, nullptr);
     }
 
     double decodeSeconds(double cap) const
     {
-        return work_.decodeSteps * secondsPerUnit(cap, &PhaseSteps::decodeSeconds, &PhaseSteps::decodeSteps);
+        return work_.decodeSteps * secondsPerUnit(cap, &PhaseSteps::decodeSeconds, &PhaseSteps::decodeSteps, &PhaseSteps::decodeRequests);
     }
 
     /// q: prefill power / decode power, the average over the windows that saw the share of prefill change.
@@ -106,40 +110,61 @@ class PhaseModel
         return {prefill + decode, decodeWatts * (decode + q * prefill)};
     }
 
-    // a + b / cap, least squares through the windows, weighted by their seconds in this phase.
-    // Neither part can be negative. With a single cap, the phase is assumed to follow the clock (a = 0).
-    double secondsPerUnit(double cap, double PhaseSteps::*seconds, double PhaseSteps::*units) const
+    // a + b / cap + c x running requests, least squares through the windows, weighted by their seconds in
+    // this phase. No part can be negative.
+    double secondsPerUnit(double cap, double PhaseSteps::*seconds, double PhaseSteps::*units, double PhaseSteps::*requests) const
     {
-        double w = 0.0, x = 0.0, y = 0.0, xx = 0.0, xy = 0.0;
+        std::array<double, 3> xy {};                // part x time
+        std::array<std::array<double, 3>, 3> xx {}; // part x part
+        const double scale = fullCap();             // keeps the parts of similar size
+        const auto parts = [&](double atCap, const PhaseSteps& steps) {
+            return std::array<double, 3> {scale / limited(atCap), 1.0, requests && steps.*units > 0.0 ? steps.*requests / (steps.*units) : 0.0};
+        };
         for (const auto& window : windows_)
         {
-            const double weight = window.phaseSteps_.*seconds;
-            if (weight <= 0.0 || window.phaseSteps_.*units <= 0.0) continue;
-            const double xi = inverse(window.appliedPowerCapInWatts_);
-            const double yi = weight / (window.phaseSteps_.*units);
-            w += weight;
-            x += weight * xi;
-            y += weight * yi;
-            xx += weight * xi * xi;
-            xy += weight * xi * yi;
+            const auto& steps = window.phaseSteps_;
+            if (steps.*seconds <= 0.0 || steps.*units <= 0.0) continue;
+            const auto x = parts(window.appliedPowerCapInWatts_, steps);
+            for (int i = 0; i < 3; ++i)
+            {
+                xy[i] += steps.*seconds * x[i] * (steps.*seconds / (steps.*units));
+                for (int k = 0; k < 3; ++k) xx[i][k] += steps.*seconds * x[i] * x[k];
+            }
         }
-        if (w <= 0.0)
+        if (xx[1][1] <= 0.0)
         {
             // Not in any window, only before the search (uncapped): take that speed and let it follow the clock.
-            if (windows_.empty() || work_.*seconds <= 0.0 || work_.*units <= 0.0) return 0.0;
-            return work_.*seconds / (work_.*units) * inverse(cap) / inverse(windows_.front().appliedPowerCapInWatts_);
+            return work_.*units > 0.0 ? work_.*seconds / (work_.*units) * scale / limited(cap) : 0.0;
         }
-        const double spread = xx - x * x / w;
-        double b = spread > 1e-9 * xx ? (xy - x * y / w) / spread : y / x;
-        b = std::clamp(b, 0.0, y / x); // y / x is the slope of a line through the average with a = 0
-        const double a = (y - b * x) / w;
-        return a + b * inverse(cap);
+        const auto fit = nonNegativeFit(xx, xy);
+        const auto x = parts(cap, work_);
+        return fit[0] * x[0] + fit[1] * x[1] + fit[2] * x[2];
     }
 
-    double inverse(double cap) const
+    // Improves one part at a time until nothing changes. The part that follows the clock goes first, so if all
+    // windows ran at one cap, it gets all of the time.
+    static std::array<double, 3> nonNegativeFit(const std::array<std::array<double, 3>, 3>& xx, const std::array<double, 3>& xy)
     {
-        return 1.0 / (fullSpeedCap_ > 0.0 ? std::min(cap, fullSpeedCap_) : cap);
+        std::array<double, 3> fit {};
+        for (int round = 0; round < 100000; ++round)
+        {
+            double change = 0.0;
+            for (int i = 0; i < 3; ++i)
+            {
+                if (xx[i][i] <= 0.0) continue;
+                const double rest = xy[i] - xx[i][0] * fit[0] - xx[i][1] * fit[1] - xx[i][2] * fit[2];
+                const double better = std::max(0.0, fit[i] + rest / xx[i][i]);
+                change = std::max(change, std::abs(better - fit[i]) * xx[i][i]);
+                fit[i] = better;
+            }
+            if (change <= 1e-13 * xy[1]) break;
+        }
+        return fit;
     }
+
+    /// The cap of the uncapped reference, which is the first window.
+    double fullCap() const { return windows_.empty() ? 1.0 : limited(windows_.front().appliedPowerCapInWatts_); }
+    double limited(double cap) const { return fullSpeedCap_ > 0.0 ? std::min(cap, fullSpeedCap_) : cap; }
 
     std::vector<PowAndPerfResult> windows_;
     double fullSpeedCap_ {0.0};

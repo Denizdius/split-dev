@@ -89,6 +89,9 @@ void monitor_trigger_file() {
     }
 }
 
+// Phase-aware: at least this many test windows for the uncapped reference (9.6 s with 3.2 s windows).
+static constexpr int PHASE_AWARE_REFERENCE_WINDOWS = 3;
+
 // Decode-only windows with a performance limit: longest extension of the reference window to time a prefill,
 // if the app has not finished one before.
 static constexpr double REFERENCE_PREFILL_WAIT_S = 10.0;
@@ -750,17 +753,20 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                               << "windows without a complete prefill assume it slowed only as much as decode.\n";
                 }
             }
+            // Phase-aware: everything is compared with the reference, so it has to see both phases.
+            const int referenceWindows = device_->phaseModel()
+                ? std::max(cfg_.referenceRunMultiplier_, PHASE_AWARE_REFERENCE_WINDOWS) : cfg_.referenceRunMultiplier_;
             // Reference window with the prefill speed pooled over the uncapped time so far.
             auto measureReference = [&](bool uncapped) {
                 auto options = device_->decodeWindowOptions();
                 if (!options.enabled || !criterion.hasPerformanceLimit())
                 {
-                    return measureReferenceWindow(cfg_.referenceRunMultiplier_ * cfg_.usTestPhasePeriod_, childProcId, status);
+                    return measureReferenceWindow(referenceWindows * cfg_.usTestPhasePeriod_, childProcId, status);
                 }
                 options.referencePrefillWaitSec =
                     referencePrefill->isTimed(device_->getPromptState()) ? 0.0 : REFERENCE_PREFILL_WAIT_S;
                 device_->setDecodeWindowOptions(options);
-                auto reference = measureReferenceWindow(cfg_.referenceRunMultiplier_ * cfg_.usTestPhasePeriod_, childProcId, status);
+                auto reference = measureReferenceWindow(referenceWindows * cfg_.usTestPhasePeriod_, childProcId, status);
                 referencePrefill->apply(reference, device_->getPromptState(), uncapped);
                 std::ostringstream oss;
                 oss << std::fixed << std::setprecision(0) << "[DEPO] Reference prefill speed: "
