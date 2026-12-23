@@ -913,8 +913,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                     }
                     if (const auto& phases = device_->phaseModel())
                     {
-                        phases->start(referenceRun, clockMode ? referenceRun.fullPrefillSpeedCap_ : 0.0);
-                        phases->setWork(device_->getPhaseSteps());
+                        phases->start(referenceRun, clockMode ? referenceRun.fullPrefillSpeedCap_ : 0.0, device_->getPhaseSteps());
                         if (referenceRun.phasePower_.n <= 0.0)
                         {
                             std::cerr << "[DEPO] Warning: --phase-aware saw no vLLM steps in the reference window; "

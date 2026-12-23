@@ -20,8 +20,7 @@
 // The amounts of work are the same for every f, so only the four measured quantities differ:
 //  - Time per prompt token and per decode step: a + b / f, fitted through all windows of the search.
 //    a is the part that does not depend on the clock (memory), b the part that does (compute). A window
-//    without one of the phases needs no special case: that phase comes from the other windows,
-//    or from before the search if no window saw it.
+//    without one of the phases needs no special case: that phase comes from the other windows.
 //    Decode steps also take longer with more running requests, which change a lot inside a batch. So their
 //    fit has a third part, c x running requests, and every cap is scored at the average number of the job.
 //  - q: one number, learned from how power moves with the share of prefill inside the windows.
@@ -30,11 +29,15 @@ class PhaseModel
 {
   public:
     /// Starts a new search. fullSpeedCap: the clock (MHz) an uncapped GPU runs at; caps above it change nothing.
-    void start(const PowAndPerfResult& reference, double fullSpeedCap)
+    /// work: all steps of the app so far. Before the first search they all ran uncapped, so they all count
+    /// towards the speed of the reference; later searches add their own reference window.
+    void start(const PowAndPerfResult& reference, double fullSpeedCap, const PhaseSteps& work)
     {
-        windows_.clear();
+        uncapped_ = windows_.empty() ? work : uncapped_ + reference.phaseSteps_;
         fullSpeedCap_ = fullSpeedCap;
-        addWindow(reference);
+        work_ = work;
+        windows_ = {reference};
+        windows_.front().phaseSteps_ = uncapped_;
     }
 
     void addWindow(const PowAndPerfResult& window) { windows_.push_back(window); }
@@ -110,7 +113,7 @@ class PhaseModel
         return {prefill + decode, decodeWatts * (decode + q * prefill)};
     }
 
-    // a + b / cap + c x running requests, least squares through the windows, weighted by their seconds in
+    // a + b / cap + c x running requests, least squares through the windows, weighted by their work in
     // this phase. No part can be negative.
     double secondsPerUnit(double cap, double PhaseSteps::*seconds, double PhaseSteps::*units, double PhaseSteps::*requests) const
     {
@@ -127,14 +130,9 @@ class PhaseModel
             const auto x = parts(window.appliedPowerCapInWatts_, steps);
             for (int i = 0; i < 3; ++i)
             {
-                xy[i] += steps.*seconds * x[i] * (steps.*seconds / (steps.*units));
-                for (int k = 0; k < 3; ++k) xx[i][k] += steps.*seconds * x[i] * x[k];
+                xy[i] += x[i] * (steps.*seconds);
+                for (int k = 0; k < 3; ++k) xx[i][k] += steps.*units * x[i] * x[k];
             }
-        }
-        if (xx[1][1] <= 0.0)
-        {
-            // Not in any window, only before the search (uncapped): take that speed and let it follow the clock.
-            return work_.*units > 0.0 ? work_.*seconds / (work_.*units) * scale / limited(cap) : 0.0;
         }
         const auto fit = nonNegativeFit(xx, xy);
         const auto x = parts(cap, work_);
@@ -169,4 +167,5 @@ class PhaseModel
     std::vector<PowAndPerfResult> windows_;
     double fullSpeedCap_ {0.0};
     PhaseSteps work_;
+    PhaseSteps uncapped_; // all steps known to have run uncapped
 };

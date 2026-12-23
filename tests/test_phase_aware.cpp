@@ -171,7 +171,7 @@ static void testModel()
     for (const auto& work : {LONG_PROMPTS, SHORT_PROMPTS, BIG_BATCH})
     {
         PhaseModel model;
-        model.start(reference, SUSTAINED_MHZ);
+        model.start(reference, SUSTAINED_MHZ, reference.phaseSteps_);
         for (const auto& test : tests) model.addWindow(test);
         model.setWork({0.0, work.prefillSteps * 8192.0, 0.0, static_cast<double>(work.decodeSteps), work.decodeRequests()});
 
@@ -194,17 +194,23 @@ static void testModel()
     {
         const auto decodeReference = window(MAX_MHZ, 0, 300, 8);
         PhaseModel model;
-        model.start(decodeReference, SUSTAINED_MHZ);
+        model.start(decodeReference, SUSTAINED_MHZ, {2.0, 20 * 8192.0, 2.4, 300, 2400});
         model.addWindow(window(1400, 0, 300, 8));
-        model.setWork({2.0, 20 * 8192.0, 2.4, 300, 2400});
         CHECK(near(model.prefillSeconds(MAX_MHZ), 2.0, 1e-9));
         CHECK(near(model.prefillSeconds(1400), 4.0, 1e-9));
+
+        // A few prompt tokens in one capped window, far slower per token, must not change the picture.
+        auto sliver = window(1400, 0, 300, 8);
+        sliver.phaseSteps_.prefillSeconds = 0.04;
+        sliver.phaseSteps_.promptTokens = 11;
+        model.addWindow(sliver);
+        CHECK(near(model.prefillSeconds(1400), 4.0, 0.2));
     }
 
     // Without step data a window stays as measured.
     PhaseModel empty;
     PowAndPerfResult plain(100.0, 2.0, 2000.0, 300.0, 150.0, 0.0, 0.0);
-    empty.start(plain, SUSTAINED_MHZ);
+    empty.start(plain, SUSTAINED_MHZ, {});
     CHECK(empty.correct(plain, plain).getInstrPerSecond() == 50.0);
 }
 
