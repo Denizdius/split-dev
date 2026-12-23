@@ -142,7 +142,7 @@ class Eco
     void waitForTuningTrigger(int&, int);
     void execPhase(long long, int&, int, PowAndPerfResult&,
         const std::optional<std::vector<unsigned long>>& perGpuCapsMicroW = std::nullopt);
-    int mainAppProcess(char* const*, int&);
+    [[noreturn]] void mainAppProcess(char* const*, int&);
     int& adjustHighPowLimit(PowAndPerfResult, int&);
 
 };

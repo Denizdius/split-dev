@@ -140,11 +140,15 @@ void Eco::installSignalHandling()
                 // reaches its workers, e.g. vLLM's EngineCore. Fall back to the pid alone
                 // if the group is not set up yet.
                 if (kill(-child, sig) != 0) kill(child, sig);
-                // Give it up to 10 s to exit cleanly, then kill the whole group.
+                // Give the app and its workers up to 10 s to exit cleanly, then kill the whole group.
+                bool reaped = false;
                 for (int i = 0; i < 100; ++i)
                 {
                     int raw = 0;
-                    if (waitpid(child, &raw, WNOHANG) == child) break;
+                    const pid_t r = waitpid(child, &raw, WNOHANG);
+                    // ECHILD: the main thread has already reaped the app.
+                    reaped = reaped || r == child || (r < 0 && errno == ECHILD);
+                    if (reaped && kill(-child, 0) != 0) break; // no worker left either
                     usleep(100 * 1000);
                 }
                 if (kill(-child, 0) == 0)
@@ -252,8 +256,7 @@ void Eco::singleAppRunAndPowerSample(char* const* argv) {
 
     if (childProcId == 0) {
         // Child process
-        int ret = mainAppProcess(argv, fd);
-        std::exit(ret);
+        mainAppProcess(argv, fd);
     }
     // Parent process
     int status;
@@ -566,7 +569,8 @@ void Eco::execPhase(
         status = 0;
         return;
     }
-    int repetitionPeriodInUs = cfg_.repeatTuningPeriodInSec_ * 1e6 + cfg_.usTestPhasePeriod_;
+    // 64-bit: an int overflows for periods above 2147 s.
+    long long repetitionPeriodInUs = cfg_.repeatTuningPeriodInSec_ * 1000000LL + cfg_.usTestPhasePeriod_;
     if (perGpuCapsMicroW.has_value()
         && perGpuCapsMicroW->size() == device_->getNumSubdevices()
         && device_->usesIndependentSubdevicePowerCaps())
@@ -627,7 +631,7 @@ int& Eco::adjustHighPowLimit(PowAndPerfResult firstResult, int& currHighLimit_uW
     return currHighLimit_uW;
 }
 
-int Eco::mainAppProcess(char* const* argv, int& stdoutFileDescriptor)
+void Eco::mainAppProcess(char* const* argv, int& stdoutFileDescriptor)
 {
     if (dup2(stdoutFileDescriptor, 1) < 0) {
         perror("dup2");
@@ -648,7 +652,9 @@ int Eco::mainAppProcess(char* const* argv, int& stdoutFileDescriptor)
 
     int execStatus = execvp(argv[1], argv+1);
     validateExecStatus(execStatus);
-    return execStatus;
+    // Only reached when the app could not be started. This is still a copy of DEPO: returning would
+    // run the rest of DEPO a second time and hide the failure. 127 = command not found (shell convention).
+    _exit(127);
 }
 
 FinalPowerAndPerfResult Eco::runAppWithSearch(

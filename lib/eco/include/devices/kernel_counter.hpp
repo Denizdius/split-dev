@@ -65,10 +65,8 @@ inline bool hasDepoKernelCounterPrefix(const std::string& name, const std::strin
 
 inline bool isDepoKernelCounterFile(const std::string& name)
 {
-    if (name.size() >= 4 && name.compare(name.size() - 4, 4, ".tmp") == 0)
-    {
-        return true; // stale temporary files are removed on clear as well
-    }
+    // DEPO's own stale "<counter file>.tmp" files match these prefixes too and are removed on
+    // clear. Any other *.tmp file in the directory belongs to someone else.
     return name == "kernels_count" || name.rfind("kernels_count.", 0) == 0 || name.rfind("kernels_gpu_", 0) == 0
         || name.rfind("tokens_count.", 0) == 0;
 }

@@ -43,7 +43,16 @@ int main()
     CHECK(sumDepoPerfCounterFiles() == 500ULL);
     depoPerfCounterSource() = DepoPerfCounterSource::KERNELS;
 
+    // Files of other programs stay, also when they end in .tmp.
+    writeFile("report.tex.tmp", "mine");
+    writeFile("notes.txt", "mine");
+
     clearDepoKernelCounterFiles();
+    CHECK(fs::exists("report.tex.tmp"));
+    CHECK(fs::exists("notes.txt"));
+    CHECK(!fs::exists("kernels_count.3.tmp"));
+    CHECK(!fs::exists("kernels_gpu_0000-65-00.9.tmp"));
+    CHECK(!fs::exists("tokens_count.2.tmp"));
     CHECK(sumDepoTokenCountFiles() == 0ULL);
     CHECK(sumDepoKernelCountFiles() == 0ULL);
     CHECK(sumDepoPerGpuKernelCountFiles("0000-65-00") == 0ULL);
