@@ -17,6 +17,7 @@
 #pragma once
 
 #include "eco_constants.hpp"
+#include "data_structures/decode_steps.hpp"
 #include <iostream>
 
 struct PowAndPerfResult {
@@ -58,6 +59,16 @@ struct PowAndPerfResult {
     double filteredPowerOfLimitedDomainInWatts_ {0.01}; // assume that either Core or Memory is limited
     double myPlusMetric_ {1.0};
 
+    // Decode-only windows: complete prefills seen during the window. They are not part of the
+    // instructions, time and energy above. All 0 when prefill was not timed.
+    double prefillPromptTokens_ {0.0};
+    double prefillSeconds_ {0.0};
+    double promptTokensPerToken_ {0.0}; // the app's prompt tokens per generated token so far
+    DecodeSteps decodeSteps_; // decode-only engine steps in the window (--load-corrected); empty = not recorded
+    // Reference only, clock-cap mode: the clock (MHz) at which prefill ran at full speed; 0 = unknown.
+    double fullPrefillSpeedCap_ {0.0};
+    double getPromptTokensPerSecond() const { return prefillSeconds_ > 0.0 ? prefillPromptTokens_ / prefillSeconds_ : 0.0; }
+
     friend PowAndPerfResult& operator+=(PowAndPerfResult& left, const PowAndPerfResult& right)
     {
         left.instructionsCount_ += right.instructionsCount_;
@@ -76,6 +87,9 @@ struct PowAndPerfResult {
         left.filteredPowerOfLimitedDomainInWatts_ /= 2;
         left.averageMemoryPowerInWatts_ += right.averageMemoryPowerInWatts_;
         left.averageMemoryPowerInWatts_ /= 2;
+        left.prefillPromptTokens_ += right.prefillPromptTokens_;
+        left.prefillSeconds_ += right.prefillSeconds_;
+        addDecodeSteps(left.decodeSteps_, right.decodeSteps_);
 
         return left;
     }

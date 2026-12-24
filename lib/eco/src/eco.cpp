@@ -24,6 +24,7 @@
 #include "child_status.hpp"
 #include "devices/abstract_device.hpp"
 #include "devices/kernel_counter.hpp"
+#include "reference_prefill.hpp"
 #include <sys/wait.h>
 #include <csignal>
 #include <unistd.h>
@@ -88,6 +89,9 @@ void monitor_trigger_file() {
     }
 }
 
+// Decode-only windows with a performance limit: longest extension of the reference window to time a prefill,
+// if the app has not finished one before.
+static constexpr double REFERENCE_PREFILL_WAIT_S = 10.0;
 static constexpr char FLUSH_AND_RETURN[] = "\r                                                                                     \r";
 
 Eco::Eco(std::shared_ptr<Device> d) :
@@ -332,68 +336,55 @@ PowAndPerfResult Eco::measureReferenceWindow(int usPeriod, pid_t childPid, int& 
         return checkPowerAndPerformance(usPeriod);
     }
 
-    const int pause = cfg_.msPause_ * 1000;
-    const int maxSkippedUs = std::max(usPeriod * 4, 15 * 1000 * 1000);
-    int accumulatedUs = 0;
-    int skippedUs = 0;
-    bool hasActive = false;
-    bool hasFallback = false;
-    PowAndPerfResult activeAccumulator;
-    PowAndPerfResult fallbackAccumulator;
+    auto options = device_->decodeWindowOptions();
+    options.prefillWaitSec = options.referencePrefillWaitSec;
+    TokenWindow window(devStateGlobal_, trigger_, logger_, cfg_.msPause_);
+    const auto result = window.measure(usPeriod, options, 0.0, procStatus, childPid, [this] {
+        if (!collectClockSamples_) return;
+        if (const auto mhz = device_->getCurrentSmClockMHz()) clockSamples_.push_back(*mhz);
+    });
 
-    while (accumulatedUs < usPeriod && skippedUs < maxSkippedUs)
+    if (options.enabled)
     {
-        usleep(pause);
-        devStateGlobal_.sample();
-        auto tmp = devStateGlobal_.getCurrentPowerAndPerf(trigger_);
-        logger_.logPowerLogLine(devStateGlobal_, tmp);
-
-        if (!hasFallback)
+        std::ostringstream oss;
+        oss << "[DEPO] Decode-only reference window: " << window.summary(result);
+        if (result.promptTokensPerToken_ > 0.0)
         {
-            fallbackAccumulator = tmp;
-            hasFallback = true;
+            oss << std::fixed << std::setprecision(1) << "; " << result.promptTokensPerToken_
+                << " prompt tokens per generated token";
         }
-        else
-        {
-            fallbackAccumulator += tmp;
-        }
-
-        if (tmp.instructionsCount_ > 0.0)
-        {
-            if (collectClockSamples_)
-            {
-                if (const auto mhz = device_->getCurrentSmClockMHz()) clockSamples_.push_back(*mhz);
-            }
-            if (!hasActive)
-            {
-                activeAccumulator = tmp;
-                hasActive = true;
-            }
-            else
-            {
-                activeAccumulator += tmp;
-            }
-            accumulatedUs += pause;
-        }
-        else
-        {
-            skippedUs += pause;
-        }
-
-        updateChildStatus(childPid, procStatus);
-        if (!procStatus) break;
+        std::cout << oss.str() << ".\n";
     }
-
-    if (skippedUs > 0)
+    else if (window.skippedSeconds() > 0.0)
     {
         std::ostringstream oss;
         oss << std::fixed << std::setprecision(1)
-            << "[DEPO] Reference window skipped " << (skippedUs / 1e6)
+            << "[DEPO] Reference window skipped " << window.skippedSeconds()
             << " s of 0-token (prefill) slices.\n";
         std::cout << oss.str();
     }
 
-    return hasActive ? activeAccumulator : fallbackAccumulator;
+    return result;
+}
+
+bool Eco::enableDecodeOnlyWindows()
+{
+    if (depoPerfCounterSource() != DepoPerfCounterSource::TOKENS) return false;
+    DecodeWindowOptions options;
+    options.enabled = true;
+    device_->setDecodeWindowOptions(options);
+    setenv("DEPO_PROMPT_STATE", "1", 1); // read by the app's token counter
+    return true;
+}
+
+bool Eco::enableLoadCorrectedSpeed()
+{
+    auto options = device_->decodeWindowOptions();
+    if (!options.enabled) return false;
+    options.loadModel = std::make_shared<StepLoadModel>();
+    device_->setDecodeWindowOptions(options);
+    setenv("DEPO_DECODE_STEPS", "1", 1);
+    return true;
 }
 
 // TODO: try to exclude printing from ECO
@@ -714,7 +705,44 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                 algorithm = GoldenSectionSearchAlgorithm();
             }
             //----------------------------------------------------------------------------
-            const OptimizationCriterion criterion(targerMetric, maxPerformanceLoss, cfg_.k_);
+            OptimizationCriterion criterion(targerMetric, maxPerformanceLoss, cfg_.k_);
+            const auto loadModel = device_->decodeWindowOptions().loadModel;
+            criterion.setLoadModel(loadModel);
+            if (device_->decodeWindowOptions().enabled && criterion.hasPerformanceLimit())
+            {
+                // The limit covers prefill too, which needs a prefill speed in the reference.
+                auto options = device_->decodeWindowOptions();
+                // Test windows need their own only with power caps; with clock caps it follows the clock.
+                options.prefillWaitSec = device_->isClockCapMode() ? 0.0 : cfg_.decodeOnlyPrefillWaitSec_;
+                // The token rate that this check uses is what the load correction does not trust.
+                options.minRelativeDecodeSpeed = loadModel ? 0.0 : 1.0 - maxPerformanceLoss;
+                device_->setDecodeWindowOptions(options);
+                if (!device_->isClockCapMode() && options.prefillWaitSec <= 0.0)
+                {
+                    std::cout << "[DEPO] Note: with power caps, set decodeOnlyPrefillWaitSec (e.g. 10) for a strict limit; "
+                              << "windows without a complete prefill assume it slowed only as much as decode.\n";
+                }
+            }
+            ReferencePrefill referencePrefill(device_->isClockCapMode());
+            // Reference window with the prefill speed pooled over the uncapped time so far.
+            auto measureReference = [&](bool uncapped) {
+                auto options = device_->decodeWindowOptions();
+                if (!options.enabled || !criterion.hasPerformanceLimit())
+                {
+                    return measureReferenceWindow(cfg_.referenceRunMultiplier_ * cfg_.usTestPhasePeriod_, childProcId, status);
+                }
+                options.referencePrefillWaitSec =
+                    referencePrefill.isTimed(device_->getPromptState()) ? 0.0 : REFERENCE_PREFILL_WAIT_S;
+                device_->setDecodeWindowOptions(options);
+                auto reference = measureReferenceWindow(cfg_.referenceRunMultiplier_ * cfg_.usTestPhasePeriod_, childProcId, status);
+                referencePrefill.apply(reference, device_->getPromptState(), uncapped);
+                std::ostringstream oss;
+                oss << std::fixed << std::setprecision(0) << "[DEPO] Reference prefill speed: "
+                    << reference.getPromptTokensPerSecond() << " prompt tok/s over " << std::setprecision(2)
+                    << reference.prefillSeconds_ << " s of prefill.\n";
+                std::cout << oss.str();
+                return reference;
+            };
             PowAndPerfResult referenceRun;
             std::vector<unsigned long> keptCapsMicro;
             auto depoLog = [&](const std::string& msg) {
@@ -804,7 +832,8 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                         && !(keepCap_ && !lastPerGpuCapsW_.empty());
                     clockSamples_.clear();
                     collectClockSamples_ = measureSustained;
-                    referenceRun = measureReferenceWindow(cfg_.referenceRunMultiplier_ * cfg_.usTestPhasePeriod_, childProcId, status);
+                    if (loadModel) loadModel->clear(); // learn anew in every search
+                    referenceRun = measureReference(!(keepCap_ && !lastPerGpuCapsW_.empty()));
                     collectClockSamples_ = false;
                     logger_.logPowerLogLine(devStateGlobal_, referenceRun);
                     if (measureSustained)
@@ -839,6 +868,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                         }
                         resetBounds();
                     }
+                    if (clockMode && baseBounds) referenceRun.fullPrefillSpeedCap_ = baseBounds->second; // the sustained clock
                     if (device_->usesIndependentSubdevicePowerCaps())
                     {
                         Device* m = device_.get();
@@ -859,7 +889,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                             // Measured inside the session so its applied cap is this GPU's cap, not the
                             // average across GPUs (the algorithms return it if nothing beats it).
                             const PowAndPerfResult gpuReference =
-                                measureReferenceWindow(cfg_.referenceRunMultiplier_ * cfg_.usTestPhasePeriod_, childProcId, status);
+                                measureReference(gi == 0 && !resume); // later GPUs run with earlier ones capped
                             logger_.logPowerLogLine(devStateGlobal_, gpuReference);
                             const unsigned bestMicro = algorithm(
                                 device_,
@@ -899,13 +929,18 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                                     if (targerMetric == TargetMetric::MIN_E_X_T) return sample.getEnergyTimeProd();
                                     return sample.computePlusMetric(referenceRun, cfg_.k_);
                                 };
-                                auto splitSample = checkPowerAndPerformance(cfg_.usTestPhasePeriod_);
+                                auto pairWindow = [&] {
+                                    return device_->decodeWindowOptions().enabled
+                                        ? measureReferenceWindow(cfg_.usTestPhasePeriod_, childProcId, status)
+                                        : checkPowerAndPerformance(cfg_.usTestPhasePeriod_);
+                                };
+                                auto splitSample = pairWindow();
                                 logger_.logPowerLogLine(devStateGlobal_, splitSample, referenceRun);
                                 const double splitScore = scoreOf(splitSample);
                                 const auto splitCaps = caps;
                                 std::vector<unsigned long> equal(caps.size(), lo);
                                 m->setPowerLimitsPerGpuMicroWatts(equal);
-                                auto equalSample = checkPowerAndPerformance(cfg_.usTestPhasePeriod_);
+                                auto equalSample = pairWindow();
                                 logger_.logPowerLogLine(devStateGlobal_, equalSample, referenceRun);
                                 const double equalScore = scoreOf(equalSample);
                                 const bool equalBetter = criterion.isBetter(splitSample, equalSample, referenceRun);

@@ -23,6 +23,24 @@
 #include <optional>
 #include <cpucounters.h>
 #include "eco_constants.hpp"
+#include "devices/kernel_counter.hpp"
+#include "step_load_model.hpp"
+
+/// Decode-only windows (DEPO --decode-only): how the reference and test windows treat 0-token slices.
+struct DecodeWindowOptions
+{
+    bool enabled {false};
+    /// Extend the reference window by up to this long until one complete prefill was timed (0 = never).
+    double referencePrefillWaitSec {0.0};
+    /// The same for test windows, but only while the decode speed is at least
+    /// minRelativeDecodeSpeed of the reference's.
+    double prefillWaitSec {0.0};
+    double minRelativeDecodeSpeed {0.0};
+    /// Give up on a window after this much 0-token time; 0 = 4 windows, at least 15 s.
+    double maxSkipSec {0.0};
+    /// Load-corrected speed (DEPO --load-corrected): record decode steps and learn from every window. Null = off.
+    std::shared_ptr<StepLoadModel> loadModel;
+};
 
 class Device
 {
@@ -85,6 +103,15 @@ public:
     /// GSS stops once its range shrinks to this % of the starting range (0 = use searchStopRange or 1/25).
     void setSearchStopPercent(double pct) { searchStopPercent_ = (pct > 0.0 && pct < 100.0) ? pct : 0.0; }
     double searchStopPercent() const { return searchStopPercent_; }
+    void setDecodeWindowOptions(const DecodeWindowOptions& options) { decodeWindowOptions_ = options; }
+    const DecodeWindowOptions& decodeWindowOptions() const { return decodeWindowOptions_; }
+    /// Prefill progress of the app, if its token counter reports it (--perf-counter tokens).
+    virtual std::optional<DepoPromptState> getPromptState() const
+    {
+        return depoPerfCounterSource() == DepoPerfCounterSource::TOKENS ? readDepoPromptStateFiles() : std::nullopt;
+    }
+    /// Cumulative decode steps of the app, if its token counter records them (--load-corrected).
+    virtual DecodeSteps getDecodeSteps() const { return readDepoDecodeStepFiles(); }
     std::pair<unsigned, unsigned> applySearchBounds(std::pair<unsigned, unsigned> hardware) const
     {
         if (!searchBoundsW_) return hardware;
@@ -114,4 +141,5 @@ private:
     int searchSampleRepeats_ {1};
     double searchStopRange_ {0.0};
     double searchStopPercent_ {0.0};
+    DecodeWindowOptions decodeWindowOptions_;
 };

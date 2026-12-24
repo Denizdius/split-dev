@@ -16,8 +16,12 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cmath>
+#include <memory>
+#include <vector>
 #include "data_structures/power_and_perf_result.hpp"
+#include "step_load_model.hpp"
 
 class OptimizationCriterion
 {
@@ -32,11 +36,40 @@ class OptimizationCriterion
     {
     }
 
-    bool isBetter(
-      const PowAndPerfResult& currentBest,
-      const PowAndPerfResult& candidate,
+    // Score windows on load-corrected step time. The model may keep learning during a search,
+    // so results are corrected whenever they are compared, not when they are measured.
+    void setLoadModel(std::shared_ptr<const StepLoadModel> model)
+    {
+      loadModel_ = std::move(model);
+    }
+
+    PowAndPerfResult corrected(
+      const PowAndPerfResult& result,
       const PowAndPerfResult& reference) const
     {
+      return loadModel_ ? loadModel_->correct(result, reference) : result;
+    }
+
+    // Best of the measured results, or the reference if none beats it.
+    PowAndPerfResult pickBest(
+      const std::vector<PowAndPerfResult>& results,
+      const PowAndPerfResult& reference) const
+    {
+      PowAndPerfResult best = reference;
+      for (const auto& result : results)
+      {
+        if (isBetter(best, result, reference)) best = result;
+      }
+      return best;
+    }
+
+    bool isBetter(
+      const PowAndPerfResult& measuredBest,
+      const PowAndPerfResult& measuredCandidate,
+      const PowAndPerfResult& reference) const
+    {
+      const auto currentBest = corrected(measuredBest, reference);
+      const auto candidate = corrected(measuredCandidate, reference);
       switch (metric_)
       {
         case TargetMetric::MIN_E:
@@ -76,6 +109,40 @@ class OptimizationCriterion
       return metric_ == TargetMetric::MIN_E_WITH_PERF_LIMIT;
     }
 
+    // Speed the performance limit is judged on, in instructions (tokens) per second.
+    // Normally the measured rate. With decode-only windows whose reference also timed
+    // prefill, it is the overall rate: time per token = 1/decode speed + prompt tokens
+    // per token / prefill speed. With clock caps prefill speed is the reference's times the
+    // clock ratio: prefill is compute-bound, and the one prefill a window may hold is a noisier
+    // measure than that. With power caps it is the window's own, or, if the window saw no
+    // complete prefill, assumed to have slowed down as much as decode.
+    double speed(
+      const PowAndPerfResult& result,
+      const PowAndPerfResult& reference) const
+    {
+      const double decodeSpeed = corrected(result, reference).getInstrPerSecond();
+      const double referencePrefillSpeed = reference.getPromptTokensPerSecond();
+      if (!hasPerformanceLimit() || referencePrefillSpeed <= 0.0 || reference.promptTokensPerToken_ <= 0.0)
+      {
+        return decodeSpeed;
+      }
+      double prefillSpeed = result.getPromptTokensPerSecond();
+      if (reference.fullPrefillSpeedCap_ > 0.0)
+      {
+        prefillSpeed = referencePrefillSpeed
+          * std::min(1.0, result.appliedPowerCapInWatts_ / reference.fullPrefillSpeedCap_);
+      }
+      else if (prefillSpeed <= 0.0)
+      {
+        prefillSpeed = referencePrefillSpeed * decodeSpeed / reference.getInstrPerSecond();
+      }
+      if (!(decodeSpeed > 0.0) || !(prefillSpeed > 0.0))
+      {
+        return 0.0;
+      }
+      return 1.0 / (1.0 / decodeSpeed + reference.promptTokensPerToken_ / prefillSpeed);
+    }
+
     bool isFeasible(
       const PowAndPerfResult& candidate,
       const PowAndPerfResult& reference) const
@@ -85,8 +152,8 @@ class OptimizationCriterion
         return true;
       }
 
-      const double referenceIps = reference.getInstrPerSecond();
-      const double candidateIps = candidate.getInstrPerSecond();
+      const double referenceIps = speed(reference, reference);
+      const double candidateIps = speed(candidate, reference);
 
       if (!std::isfinite(referenceIps) || referenceIps <= 0.0)
       {
@@ -106,8 +173,8 @@ class OptimizationCriterion
       const PowAndPerfResult& candidate,
       const PowAndPerfResult& reference) const
     {
-      const double bestIps = currentBest.getInstrPerSecond();
-      const double candidateIps = candidate.getInstrPerSecond();
+      const double bestIps = speed(currentBest, reference);
+      const double candidateIps = speed(candidate, reference);
       const bool bestAccepted = isFeasible(currentBest, reference);
       const bool candidateAccepted = isFeasible(candidate, reference);
 
@@ -127,4 +194,5 @@ class OptimizationCriterion
     TargetMetric metric_;
     double maxPerformanceLoss_;
     double k_;
+    std::shared_ptr<const StepLoadModel> loadModel_;
 };

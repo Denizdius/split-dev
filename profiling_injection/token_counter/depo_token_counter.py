@@ -11,6 +11,18 @@ CUPTI injection's ``kernels_count.<pid>`` files.
 The patch is applied lazily, only when a process imports the output processor, so other Python
 processes (vLLM's EngineCore workers, helper scripts) pay nothing beyond loading this file.
 
+With ``DEPO_PROMPT_STATE=1`` (DEPO's decode-only windows) it also writes ``prompt_state.<pid>``:
+"<prompt tokens of requests that produced their first token> <requests in flight> <prefill seconds>
+<prompt tokens> <generated tokens of finished requests>". DEPO uses it to tell prefill (requests in flight,
+no new tokens) from idle time (no requests) and to measure prefill speed. Prefill seconds are the engine
+steps that end with a first token, from the previous step with tokens, or from when the first request was
+added if the engine was idle.
+
+With ``DEPO_DECODE_STEPS=1`` as well (DEPO's load-corrected speed) it writes ``decode_steps.<pid>``: one
+line "<running requests> <steps> <seconds>" per number of running requests, cumulative. Only steps that
+purely decoded count: a step in which a request got its first token and the steps right before and after
+it are left out. Step times are differences of the engine's own timestamps.
+
 Use it through ``sitecustomize.py`` next to this file (DEPO puts this directory on ``PYTHONPATH`` and
 sets ``DEPO_TOKEN_COUNTER=1``), or call ``install()`` from your own launcher.
 """
@@ -22,6 +34,7 @@ import os
 import sys
 import threading
 import time
+import weakref
 
 TARGET_MODULE = "vllm.v1.engine.output_processor"
 
@@ -31,6 +44,16 @@ _writer_started = False
 _patched = False
 _counter_dir = None
 _flush_s = 0.05
+_prompt_state = False
+_prefill = (0, 0.0)  # prompt tokens and engine seconds of completed prefills
+_finished = (0, 0)  # prompt and generated tokens of finished requests
+_request_tokens = {}  # request id -> tokens so far
+_busy_since = 0.0  # when the first request arrived after the engine was idle
+_step = (0.0, 0.0, False)  # engine step in progress: timestamp, start, already counted as prefill
+_processors = weakref.WeakSet()
+_decode_steps = False
+_steps = {}  # running requests -> (steps, seconds)
+_recent = []  # last two engine steps: [timestamp, running requests, had a first token]
 
 
 def generated_tokens():
@@ -55,15 +78,34 @@ def _counter_path():
     return os.path.join(_counter_dir, "tokens_count.%d" % os.getpid())
 
 
+def _prompt_state_text():
+    in_flight = sum(len(p.request_states) for p in list(_processors))
+    return "%d %d %.6f %d %d" % (_prefill[0], in_flight, _prefill[1], *_finished)
+
+
 def _flush():
     _write_atomic(_counter_path(), _count)
 
 
 def _writer_loop():
     last = -1
+    last_state = None
+    last_steps = ""
     while True:
         time.sleep(_flush_s)
         value = _count
+        if _prompt_state:
+            # Read after and written before the token count, so whoever sees new tokens
+            # also sees the prompt tokens that led to them.
+            state = _prompt_state_text()
+            if state != last_state:
+                _write_atomic(os.path.join(_counter_dir, "prompt_state.%d" % os.getpid()), state)
+                last_state = state
+        if _decode_steps and value != last:
+            steps = _steps_text()
+            if steps != last_steps:
+                _write_atomic(os.path.join(_counter_dir, "decode_steps.%d" % os.getpid()), steps)
+                last_steps = steps
         if value != last:
             _write_atomic(_counter_path(), value)
             last = value
@@ -79,6 +121,89 @@ def _start_writer():
     atexit.register(_flush)
 
 
+def _record_step(timestamp, running, had_first_token):
+    if _recent and _recent[-1][0] == timestamp:
+        # AsyncLLM passes a large step on in several chunks with the same timestamp.
+        _recent[-1][1] += running
+        _recent[-1][2] |= had_first_token
+        return
+    # The new step completes the neighbourhood of the one before it.
+    if len(_recent) == 2:
+        (before_ts, _, before_first), (ts, count, first) = _recent
+        if not (before_first or first or had_first_token) and ts > before_ts:
+            n, seconds = _steps.get(count, (0, 0.0))
+            _steps[count] = (n + 1, seconds + ts - before_ts)
+        del _recent[0]
+    _recent.append([timestamp, running, had_first_token])
+
+
+def _steps_text():
+    return "".join("%d %d %.6f\n" % (r, n, t) for r, (n, t) in sorted(list(_steps.items())))
+
+
+def _count_finished_prefills(processor, outputs, timestamp):
+    """Adds the prompts that just got their first token; returns whether there were any."""
+    global _prefill, _step
+    last_ts, start, counted = _step
+    if timestamp != last_ts:  # else another chunk of the same step
+        start = max(last_ts, _busy_since)
+        counted = False
+    tokens = 0
+    found = False
+    for out in outputs:
+        ids = out.new_token_ids
+        if ids:
+            state = processor.request_states.get(out.request_id)
+            if state is None:
+                continue
+            _request_tokens[out.request_id] = _request_tokens.get(out.request_id, 0) + len(ids)
+            if state.is_prefilling:
+                tokens += state.prompt_len
+                found = True
+    if found:
+        seconds = 0.0 if counted else max(timestamp - start, 0.0)
+        _prefill = (_prefill[0] + tokens, _prefill[1] + seconds)
+    _step = (timestamp, start, counted or found)
+    return found
+
+
+def _count_finished_requests(table, before):
+    """before: prompt length of each request in the step; those no longer in vLLM's table are finished."""
+    global _finished
+    for request_id, prompt_len in before.items():
+        if request_id not in table:
+            _finished = (_finished[0] + prompt_len, _finished[1] + _request_tokens.pop(request_id, 0))
+    if not table:
+        _request_tokens.clear()  # aborted requests never show up as finished
+
+
+def _track_prompts(cls):
+    """Follow every OutputProcessor from its creation, so requests are seen before the first token."""
+    original_init = cls.__init__
+
+    def __init__(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        if hasattr(self, "request_states"):
+            _processors.add(self)
+            _start_writer()
+        else:
+            sys.stderr.write("[depo_token_counter] OutputProcessor has no request_states; prefill is not timed\n")
+
+    __init__.__wrapped__ = original_init
+    cls.__init__ = __init__
+
+    original_add = cls.add_request
+
+    def add_request(self, *args, **kwargs):
+        global _busy_since
+        if self in _processors and not self.request_states:
+            _busy_since = time.monotonic()
+        return original_add(self, *args, **kwargs)
+
+    add_request.__wrapped__ = original_add
+    cls.add_request = add_request
+
+
 def _patch(module):
     global _patched
     cls = getattr(module, "OutputProcessor", None)
@@ -91,20 +216,37 @@ def _patch(module):
     def process_outputs(self, engine_core_outputs, *args, **kwargs):
         global _count
         n = 0
+        running = 0
         for out in engine_core_outputs:
             ids = out.new_token_ids
             if ids:
                 n += len(ids)
+                running += 1
+        if n and self in _processors:
+            timestamp = args[0] if args else kwargs.get("engine_core_timestamp")
+            if timestamp is None:
+                timestamp = time.monotonic()
+            had_first_token = _count_finished_prefills(self, engine_core_outputs, timestamp)
+            if _decode_steps:
+                _record_step(timestamp, running, had_first_token)
         if n:
             # Only the thread running the engine loop calls this, so a plain += is enough;
             # the writer thread only reads the int.
             _count += n
             if not _writer_started:
                 _start_writer()
-        return original(self, engine_core_outputs, *args, **kwargs)
+        if not (_prompt_state and self in _processors):
+            return original(self, engine_core_outputs, *args, **kwargs)
+        table = self.request_states
+        before = {out.request_id: table[out.request_id].prompt_len for out in engine_core_outputs if out.request_id in table}
+        result = original(self, engine_core_outputs, *args, **kwargs)
+        _count_finished_requests(table, before)
+        return result
 
     process_outputs.__wrapped__ = original
     cls.process_outputs = process_outputs
+    if _prompt_state:
+        _track_prompts(cls)
     _patched = True
     sys.stderr.write("[depo_token_counter] counting generated tokens in pid %d -> %s\n" % (os.getpid(), _counter_path()))
 
@@ -137,7 +279,9 @@ class _Finder(importlib.abc.MetaPathFinder):
 
 def install(counter_dir=None, flush_ms=None):
     """Count generated tokens in this process once vLLM's output processor is imported."""
-    global _counter_dir, _flush_s
+    global _counter_dir, _flush_s, _prompt_state, _decode_steps
+    _prompt_state = os.environ.get("DEPO_PROMPT_STATE") == "1"
+    _decode_steps = _prompt_state and os.environ.get("DEPO_DECODE_STEPS") == "1"
     _counter_dir = counter_dir or os.environ.get("DEPO_COUNTER_DIR") or os.getcwd()
     ms = flush_ms if flush_ms is not None else os.environ.get("DEPO_TOKEN_FLUSH_MS", "50")
     try:

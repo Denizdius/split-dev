@@ -145,6 +145,18 @@ void ParamsConfig::loadConfig()
     {
         clockSearchStopPercent_ = config["clockSearchStopPercent"].as<double>();
     }
+    if (config["decodeOnlyWindows"])
+    {
+        decodeOnlyWindows_ = config["decodeOnlyWindows"].as<int>();
+    }
+    if (config["decodeOnlyPrefillWaitSec"])
+    {
+        decodeOnlyPrefillWaitSec_ = config["decodeOnlyPrefillWaitSec"].as<double>();
+    }
+    if (config["loadCorrectedSpeed"])
+    {
+        loadCorrectedSpeed_ = config["loadCorrectedSpeed"].as<int>();
+    }
     if (config["keepCapBandMHz"])
     {
         keepCapBandMHz_ = config["keepCapBandMHz"].as<int>();

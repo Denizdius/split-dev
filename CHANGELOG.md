@@ -8,6 +8,8 @@ see the versioning policy in the README.
 ### Added
 
 - DEPO `--clock-cap` (config `clockCap`): searches SM clock caps instead of power caps on one NVIDIA GPU, from the measured sustained clock down to `clockSearchMinPercent` (default 60%) of the max clock; `clockSearchMaxMHz` and `keepCapBandMHz` config keys.
+- DEPO `--decode-only` (config `decodeOnlyWindows`, needs `--perf-counter tokens`): test windows skip 0-token slices as the reference window does, prefill is timed separately from vLLM's engine steps, and `--en-perf-limit` is judged on decode and prefill together; `decodeOnlyPrefillWaitSec` config key.
+- DEPO `--load-corrected` (config `loadCorrectedSpeed`, needs `--decode-only`): scores speed and energy on decode step time corrected for the number of running requests, learned during each search.
 - Initial hardware support matrix, including implementation and test coverage notes.
 - Added a CPU-only build mode that does not require CUDA or XPU libraries.
 - DEPO multi-GPU NVIDIA support: `--gpu 0,1,...` builds a `MultiCudaDevice` that applies one shared power cap to all listed GPUs and sums their power.
@@ -23,6 +25,7 @@ see the versioning policy in the README.
 - DEPO `--poly`: polynomial fit search, ported from GitLab `akrz/plynomial_search_algorithm`. It measures 5 caps across the search range, fits quadratics of energy per instruction and instructions per second, and validates the predicted cap with one more window. It honours `testPhaseRepeats` and every metric, including `--en-perf-limit`.
 - `--en-perf-limit` now works with `--gss` and `--poly` (it no longer falls back to Linear Search).
 - `configs/llm_vllm.yaml` profile for vLLM/LLM runs (`tuningStartDelaySec: 60`).
+- DEPO `--decode-only` with `--clock-cap` turns the load correction on by default; `--no-load-corrected` (config `loadCorrectedSpeed: 0`) turns it off. With power caps it stays off unless `--load-corrected` is given.
 
 ### Changed
 

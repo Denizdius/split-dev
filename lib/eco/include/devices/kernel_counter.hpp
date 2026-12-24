@@ -18,15 +18,23 @@
 
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
+
+#include "data_structures/decode_steps.hpp"
 
 // Kernel counter files written by the CUPTI injection library (flushed periodically, atomically via rename):
 //   kernels_count.<pid>                  total launches of that process
 //   kernels_gpu_<domain-bus-dev>.<pid>   launches on one GPU, keyed by lowercase-hex PCI bus ID (e.g. kernels_gpu_0000-65-00.1234)
 //   tokens_count.<pid>                   generated tokens of that process, written by the vLLM token counter
 //                                        (profiling_injection/token_counter) when DEPO runs with --perf-counter tokens
+//   prompt_state.<pid>                   "<prompt tokens of prefilled requests> <requests in flight> <prefill seconds>
+//                                        <prompt tokens> <generated tokens of finished requests>" of that process,
+//                                        written by the same counter for decode-only windows (DEPO_PROMPT_STATE=1)
+//   decode_steps.<pid>                   lines "<running requests> <decode steps> <seconds>", cumulative, written by the
+//                                        same counter for load-corrected speed (DEPO_DECODE_STEPS=1)
 // Each process writes its own files so workers cannot overwrite each other.
 // DEPO sums those files. A missing directory or a half-written file contributes nothing; *.tmp files are ignored.
 
@@ -70,7 +78,8 @@ inline bool isDepoKernelCounterFile(const std::string& name)
         return true; // stale temporary files are removed on clear as well
     }
     return name == "kernels_count" || name.rfind("kernels_count.", 0) == 0 || name.rfind("kernels_gpu_", 0) == 0
-        || name.rfind("tokens_count.", 0) == 0;
+        || name.rfind("tokens_count.", 0) == 0 || name.rfind("prompt_state.", 0) == 0
+        || name.rfind("decode_steps.", 0) == 0;
 }
 
 /// Sum the first-line values of all regular files in the cwd whose name matches \p prefix(.<pid>).
@@ -133,6 +142,67 @@ inline unsigned long long sumDepoKernelCountFiles()
 inline unsigned long long sumDepoTokenCountFiles()
 {
     return sumDepoKernelCountFilesWithPrefix("tokens_count");
+}
+
+/// Prefill progress of the vLLM front end, see prompt_state.<pid> above.
+struct DepoPromptState
+{
+    unsigned long long promptTokens {0};     ///< prompt tokens of requests that produced their first token
+    unsigned long long requestsInFlight {0}; ///< 0 means the engine is idle, not prefilling
+    double prefillSeconds {0.0};             ///< engine time spent on those prompt tokens
+    unsigned long long finishedPromptTokens {0}; ///< prompt and generated tokens of finished requests
+    unsigned long long finishedTokens {0};
+};
+
+/// Sum of all prompt_state.<pid> files in the cwd; nullopt if no process writes one.
+inline std::optional<DepoPromptState> readDepoPromptStateFiles()
+{
+    namespace fs = std::filesystem;
+    std::optional<DepoPromptState> sum;
+    std::error_code ec;
+    for (fs::directory_iterator it(".", ec), end; !ec && it != end; it.increment(ec))
+    {
+        if (!hasDepoKernelCounterPrefix(it->path().filename().string(), "prompt_state"))
+        {
+            continue;
+        }
+        std::ifstream in(it->path());
+        DepoPromptState one;
+        if (in >> one.promptTokens >> one.requestsInFlight >> one.prefillSeconds
+               >> one.finishedPromptTokens >> one.finishedTokens)
+        {
+            if (!sum) sum.emplace();
+            sum->promptTokens += one.promptTokens;
+            sum->requestsInFlight += one.requestsInFlight;
+            sum->prefillSeconds += one.prefillSeconds;
+            sum->finishedPromptTokens += one.finishedPromptTokens;
+            sum->finishedTokens += one.finishedTokens;
+        }
+    }
+    return sum;
+}
+
+/// Sum of all decode_steps.<pid> files in the cwd.
+inline DecodeSteps readDepoDecodeStepFiles()
+{
+    namespace fs = std::filesystem;
+    DecodeSteps sum;
+    std::error_code ec;
+    for (fs::directory_iterator it(".", ec), end; !ec && it != end; it.increment(ec))
+    {
+        if (!hasDepoKernelCounterPrefix(it->path().filename().string(), "decode_steps"))
+        {
+            continue;
+        }
+        std::ifstream in(it->path());
+        int running = 0;
+        DecodeStepGroup group;
+        while (in >> running >> group.count >> group.seconds)
+        {
+            addDecodeSteps(sum, {{running, group}});
+        }
+    }
+    return sum;
 }
 
 /// Work counter for the configured source (kernels and graphs share the kernels_count files).

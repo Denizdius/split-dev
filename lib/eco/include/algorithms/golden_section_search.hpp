@@ -18,6 +18,8 @@
 
 #include "algorithms/abstract_search_algorithm.hpp"
 
+#include <vector>
+
 
 class GoldenSectionSearchAlgorithm : public SearchAlgorithm
 {
@@ -53,7 +55,7 @@ class GoldenSectionSearchAlgorithm : public SearchAlgorithm
         bool measureR = true;
 
         PowAndPerfResult tmp = reference;
-        PowAndPerfResult bestResult = reference;
+        std::vector<PowAndPerfResult> results;
         auto measure = [&](Micro limitMicro) {
             auto result = measureCandidate(
                 static_cast<unsigned long>(limitMicro),
@@ -66,10 +68,7 @@ class GoldenSectionSearchAlgorithm : public SearchAlgorithm
                 powerSamplingPeriodInMilliSeconds,
                 tuningTimeWindowInMilliSeconds,
                 logger);
-            if (criterion.isBetter(bestResult, result, reference))
-            {
-                bestResult = result;
-            }
+            results.push_back(result);
             return result;
         };
 
@@ -107,6 +106,7 @@ class GoldenSectionSearchAlgorithm : public SearchAlgorithm
           updateChildStatus(childProcID, procStatus);
           if (!procStatus) break;
         }
+        const auto bestResult = criterion.pickBest(results, reference);
         if (!(bestResult.appliedPowerCapInWatts_ > 0.0))
         {
             return static_cast<unsigned long>(b); // cap read failed; fall back to the bracket's upper end

@@ -91,8 +91,8 @@ class PolynomialSearchAlgorithm : public SearchAlgorithm
 
         if (procStatus && samples.size() >= MIN_POINTS_FOR_MODEL)
         {
-            const auto epi = fitQuadratic(samples, [](const PowAndPerfResult& r) { return r.getEnergyPerInstr(); });
-            const auto ips = fitQuadratic(samples, [](const PowAndPerfResult& r) { return r.getInstrPerSecond(); });
+            const auto epi = fitQuadratic(samples, [&](const PowAndPerfResult& r) { return criterion.corrected(r, reference).getEnergyPerInstr(); });
+            const auto ips = fitQuadratic(samples, [&](const PowAndPerfResult& r) { return criterion.speed(r, reference); });
             const long long predicted = predictBestCap(minMicro, maxMicro, epi, ips, criterion, reference);
             std::cout << "#--------------------------------\n"
                       << "# Polynomial search predicted cap: " << predicted / 1e6 << " (W, or MHz in clock-cap mode)\n"
@@ -107,11 +107,7 @@ class PolynomialSearchAlgorithm : public SearchAlgorithm
             else samples.push_back(validation);
         }
 
-        PowAndPerfResult bestResult = reference;
-        for (const auto& r : samples)
-        {
-            if (criterion.isBetter(bestResult, r, reference)) bestResult = r;
-        }
+        const auto bestResult = criterion.pickBest(samples, reference);
 
         if (!(bestResult.appliedPowerCapInWatts_ > 0.0))
         {
@@ -194,7 +190,7 @@ class PolynomialSearchAlgorithm : public SearchAlgorithm
                               const PowAndPerfResult& reference)
     {
         const long long step = std::max(1LL, (maxMicro - minMicro) / 100);
-        const double refIps = reference.getInstrPerSecond();
+        const double refIps = criterion.speed(reference, reference);
         const double refPower = reference.averageCorePowerInWatts_;
         const double k = criterion.getK();
         const double minIps = refIps * (1.0 - criterion.getMaxPerformanceLoss());
