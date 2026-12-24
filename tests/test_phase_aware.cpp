@@ -23,7 +23,7 @@ static constexpr unsigned MAX_MHZ = 3090;
 
 static double ratio(double mhz) { return std::min(mhz, SUSTAINED_MHZ) / SUSTAINED_MHZ; }
 static double prefillStepTime(double mhz) { return 0.1 + 0.9 / ratio(mhz); } // relative; mostly compute
-static double decodeStepTime(double mhz) { return 0.7 + 0.3 / ratio(mhz); }  // relative; mostly memory
+static double decodeStepTime(double mhz) { return 0.9 + 0.1 * std::pow(ratio(mhz), -3.0); } // relative; mostly memory near full speed
 static double decodeWatts(double mhz) { return 50.0 + 100.0 * std::pow(ratio(mhz), 3.0); }
 static double prefillWatts(double mhz) { return 20.0 + 190.0 * std::pow(ratio(mhz), 3.0); } // 1.4 x decode at full speed, 0.98 x at 1900 MHz
 
@@ -175,7 +175,11 @@ static void testModel()
         for (const auto& test : tests) model.addWindow(test);
         model.setWork({0.0, work.prefillSteps * 8192.0, 0.0, static_cast<double>(work.decodeSteps), work.decodeRequests()});
 
-        for (const double mhz : {1900.0, 2500.0, SUSTAINED_MHZ}) CHECK(near(model.prefillPowerRatio(mhz), prefillWatts(mhz) / decodeWatts(mhz), 1e-6));
+        for (const double mhz : {1900.0, 2500.0, SUSTAINED_MHZ}) 
+        {
+            CHECK(near(model.watts(mhz).prefill, prefillWatts(mhz), 1e-4));
+            CHECK(near(model.watts(mhz).decode, decodeWatts(mhz), 1e-4));
+        }
         // Every window gives the job's time and energy, also those that saw only one phase.
         for (const auto& test : tests)
         {
