@@ -233,7 +233,8 @@ int main (int argc, char *argv[])
         ("decode-only", "with --perf-counter tokens: test windows skip slices without new tokens (prefill), as the reference window does; "
             "prefill is timed separately and counts towards --en-perf-limit")
         ("load-corrected", "with --decode-only: score speed and energy on decode step time corrected for the number of running requests, "
-            "instead of tokens per second");
+            "instead of tokens per second; on by default with --clock-cap")
+        ("no-load-corrected", "with --decode-only: score on tokens per second, without the load correction");
 #endif
     po::variables_map optionsMap;
     const int appStart = findAppStart(argc, argv);
@@ -387,14 +388,29 @@ int main (int argc, char *argv[])
         }
         std::cout << "[DEPO] --decode-only: test windows count only slices with new tokens; prefill is timed separately.\n";
     }
-    if (optionsMap.count("load-corrected") || eco->loadCorrectedRequestedInConfig())
+    if (optionsMap.count("load-corrected") && optionsMap.count("no-load-corrected"))
     {
-        if (!eco->enableLoadCorrectedSpeed())
-        {
-            std::cerr << "[DEPO] --load-corrected needs --decode-only (and --perf-counter tokens).\n";
-            return 1;
-        }
-        std::cout << "[DEPO] --load-corrected: windows are scored on decode step time corrected for running requests.\n";
+        std::cerr << "[DEPO] Use either --load-corrected or --no-load-corrected, not both.\n";
+        return 1;
+    }
+    if (optionsMap.count("load-corrected") || optionsMap.count("no-load-corrected"))
+    {
+        eco->setLoadCorrection(optionsMap.count("load-corrected") > 0);
+    }
+    if (eco->loadCorrectionWanted())
+    {
+        eco->enableLoadCorrectedSpeed();
+        std::cout << "[DEPO] Load correction on: windows are scored on decode step time corrected for running requests "
+                     "(--no-load-corrected turns it off).\n";
+    }
+    else if (device->decodeWindowOptions().enabled)
+    {
+        std::cout << "[DEPO] Load correction off: windows are scored on tokens per second (--load-corrected turns it on).\n";
+    }
+    else if (eco->loadCorrectionRequested())
+    {
+        std::cerr << "[DEPO] --load-corrected needs --decode-only (and --perf-counter tokens).\n";
+        return 1;
     }
     if (optionsMap.count("persistent-kernel"))
     {

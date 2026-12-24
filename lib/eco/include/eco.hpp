@@ -107,7 +107,14 @@ class Eco
     bool enableDecodeOnlyWindows();
     // Score windows on load-corrected step time. False unless decode-only windows are on.
     bool enableLoadCorrectedSpeed();
-    bool loadCorrectedRequestedInConfig() const { return cfg_.loadCorrectedSpeed_ != 0; }
+    // --load-corrected / --no-load-corrected: overrides loadCorrectedSpeed from config.yaml.
+    void setLoadCorrection(bool on) { cfg_.loadCorrectedSpeed_ = on ? 1 : 0; }
+    bool loadCorrectionRequested() const { return cfg_.loadCorrectedSpeed_ > 0; }
+    // Follows decode-only windows with clock caps unless it was set explicitly.
+    bool loadCorrectionWanted() const
+    {
+        return cfg_.loadCorrectionOn(device_->decodeWindowOptions().enabled, isClockCapMode());
+    }
     bool decodeOnlyRequestedInConfig() const { return cfg_.decodeOnlyWindows_ != 0; }
     bool isClockCapMode() const { return device_->isClockCapMode(); }
     // Call first thing in main(), before any thread is created: blocks SIGINT/SIGTERM

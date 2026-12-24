@@ -25,6 +25,7 @@ see the versioning policy in the README.
 - DEPO `--poly`: polynomial fit search, ported from GitLab `akrz/plynomial_search_algorithm`. It measures 5 caps across the search range, fits quadratics of energy per instruction and instructions per second, and validates the predicted cap with one more window. It honours `testPhaseRepeats` and every metric, including `--en-perf-limit`.
 - `--en-perf-limit` now works with `--gss` and `--poly` (it no longer falls back to Linear Search).
 - `configs/llm_vllm.yaml` profile for vLLM/LLM runs (`tuningStartDelaySec: 60`).
+- DEPO `--decode-only` with `--clock-cap` turns the load correction on by default; `--no-load-corrected` (config `loadCorrectedSpeed: 0`) turns it off. With power caps it stays off unless `--load-corrected` is given.
 
 ### Changed
 
