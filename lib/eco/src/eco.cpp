@@ -414,6 +414,13 @@ bool Eco::enablePhaseAware()
 {
     if (depoPerfCounterSource() != DepoPerfCounterSource::TOKENS) return false;
     device_->setPhaseModel(std::make_shared<PhaseModel>());
+    const auto curve = PhaseModel::powerCurve(); // TEST ONLY
+    if (curve != "default" && curve != "quadratic" && curve != "f3")
+    {
+        std::cerr << "[DEPO] DEPO_POWER_CURVE must be quadratic or f3.\n";
+        return false;
+    }
+    std::cout << "[DEPO] TEST BUILD, phase-aware power curve: " << curve << ".\n";
     setenv("DEPO_PHASE_STEPS", "1", 1); // read by the app's token counter
     return true;
 }

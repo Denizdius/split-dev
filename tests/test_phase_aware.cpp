@@ -356,10 +356,31 @@ static void testRetuning(const char* name, const Workload& before, const Workloa
     checkHeld(name, after, metric, held, false);
 }
 
+// TEST ONLY: a quadratic with a negative part, and f^3, must be found exactly from windows on that curve.
+static void testPowerCurves()
+{
+    const auto quadratic = [](double x) { return 220.0 - 330.0 * x + 260.0 * x * x; };
+    const auto cubic = [](double x) { return 60.0 + 90.0 * x * x * x; };
+    const auto fits = [](const char* name, const auto& power) {
+        setenv("DEPO_POWER_CURVE", name, 1);
+        const auto at = [&](double mhz) { auto w = window(mhz, 5, 100, 8); w.averageCorePowerInWatts_ = power(ratio(mhz)); return w; };
+        const auto reference = at(SUSTAINED_MHZ);
+        PhaseModel model;
+        model.start(reference, SUSTAINED_MHZ, reference.phaseSteps_);
+        CHECK(near(model.watts(SUSTAINED_MHZ), power(1.0), 1e-6));
+        for (const double mhz : {2077.0, 2215.0, 2439.0, 2301.0}) model.addWindow(at(mhz));
+        for (const double mhz : {1900.0, 2215.0, 2700.0}) CHECK(near(model.watts(mhz), power(ratio(mhz)), 1e-5));
+        unsetenv("DEPO_POWER_CURVE");
+    };
+    fits("quadratic", quadratic);
+    fits("f3", cubic);
+}
+
 int main()
 {
     Eco::blockTerminationSignals();
     testModel();
+    testPowerCurves();
 
     const fs::path tmp = fs::temp_directory_path() / ("split_phase_test_" + std::to_string(getpid()));
     fs::create_directories(tmp);
