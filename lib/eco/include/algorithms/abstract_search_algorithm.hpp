@@ -91,18 +91,10 @@ class SearchAlgorithm
       if (phases)
       {
         const double full = reference.appliedPowerCapInWatts_;
-        const auto ratio = [&phases](double cap) {
-            const auto watts = phases->watts(cap);
-            return watts.decode > 0.0 ? watts.prefill / watts.decode : 1.0;
-        };
         const double prefill = phases->prefillSeconds(full), decode = phases->decodeSeconds(full);
         oss << std::fixed << std::setprecision(0) << "# Phase-aware: job so far " << phases->work().promptTokens
             << " prompt tokens, " << phases->work().decodeSteps << " decode steps; uncapped that is "
-            << (prefill + decode > 0.0 ? 100.0 * prefill / (prefill + decode) : 0.0) << "% prefill time; prefill draws "
-            << std::setprecision(2) << ratio(full) << "x the power of decode uncapped";
-        double lowest = full;
-        for (const auto& result : results) lowest = std::min(lowest, result.appliedPowerCapInWatts_);
-        oss << ", " << ratio(lowest) << "x at " << std::setprecision(0) << lowest << ".\n";
+            << (prefill + decode > 0.0 ? 100.0 * prefill / (prefill + decode) : 0.0) << "% prefill time.\n";
       }
       oss << std::fixed << std::setprecision(3) << "# Final scores (cap: speed, energy vs reference):";
       for (const auto& result : results)

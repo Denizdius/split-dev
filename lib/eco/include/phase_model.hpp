@@ -16,11 +16,11 @@
 // and how much energy?
 //
 //   time(f)   = prefill time(f) + decode time(f)
-//   energy(f) = prefill power(f) x prefill time(f) + decode power(f) x decode time(f)
+//   energy(f) = power(f) x time(f)
 //
 //   prefill time(f) = prompt tokens x (a + b / f)
 //   decode time(f)  = decode steps  x (a + b / f + c / f^3 + d x running requests)
-//   power(f)        = a + b x f^3 + c x f^9, one curve for prefill and one for decode
+//   power(f)        = a + b x f^3 + c x f^9
 //
 // Each curve is a least-squares fit through all windows of the search, and no part can be negative:
 //  - A window without one of the phases needs no special case: that phase comes from the other windows.
@@ -28,7 +28,8 @@
 //    further down; 1 / f^3 has that shape. Running requests change a lot inside a batch, so every cap is
 //    scored at the average number of the job.
 //  - Power grows about with f^3 (frequency x voltage^2). Some GPUs climb far more steeply near full speed;
-//    that is what f^9 is for.
+//    that is what f^9 is for. Both phases share this curve: it picks as well as one curve per phase, and it
+//    needs no guess about which phase a power reading (an average over about 1 s) belongs to.
 class PhaseModel
 {
   public:
@@ -65,45 +66,24 @@ class PhaseModel
         return work_.decodeSteps * secondsPerUnit<4>(cap, &PhaseSteps::decodeSeconds, &PhaseSteps::decodeSteps, parts);
     }
 
-    struct Watts
+    /// Power of the GPU at this cap.
+    double watts(double cap) const
     {
-        double prefill {0.0};
-        double decode {0.0};
-    };
-
-    /// Power of both phases at this cap. A reading taken while a share s of the time was prefill counts as
-    /// s x prefill power + (1 - s) x decode power. A phase that no reading saw gets the power of the other.
-    Watts watts(double cap) const
-    {
-        const auto curve = [this](double f) { return std::array<double, 3> {std::pow(speed(f), 3.0), 1.0, std::pow(speed(f), 9.0)}; };
-        std::array<double, 6> xy {}; // decode's three parts, then prefill's
-        std::array<std::array<double, 6>, 6> xx {};
+        const auto parts = [this](double f) { return std::array<double, 3> {std::pow(speed(f), 3.0), 1.0, std::pow(speed(f), 9.0)}; };
+        std::array<double, 3> xy {};                // part x power
+        std::array<std::array<double, 3>, 3> xx {}; // part x part
         for (const auto& window : windows_)
         {
-            const auto& p = window.phasePower_;
-            const auto x = curve(window.appliedPowerCapInWatts_);
-            const double decodeDecode = p.n - 2.0 * p.share + p.shareShare; // sums over the readings of (1 - s)^2,
-            const double decodePrefill = p.share - p.shareShare;            // (1 - s) x s
-            const double prefillPrefill = p.shareShare;                     // and s^2
-            for (int i = 0; i < 3; ++i)
+            if (window.phaseSteps_.seconds() <= 0.0) continue; // the GPU may have been idle
+            const auto x = parts(window.appliedPowerCapInWatts_);
+            const double weight = window.periodInSeconds_;
+            for (std::size_t i = 0; i < 3; ++i)
             {
-                xy[i] += x[i] * (p.watts - p.shareWatts);
-                xy[i + 3] += x[i] * p.shareWatts;
-                for (int k = 0; k < 3; ++k)
-                {
-                    xx[i][k] += x[i] * x[k] * decodeDecode;
-                    xx[i][k + 3] += x[i] * x[k] * decodePrefill;
-                    xx[i + 3][k] += x[i] * x[k] * decodePrefill;
-                    xx[i + 3][k + 3] += x[i] * x[k] * prefillPrefill;
-                }
+                xy[i] += weight * x[i] * window.averageCorePowerInWatts_;
+                for (std::size_t k = 0; k < 3; ++k) xx[i][k] += weight * x[i] * x[k];
             }
         }
-        const auto fit = nonNegativeFit(xx, xy);
-        const auto x = curve(cap);
-        Watts result {fit[3] * x[0] + fit[4] * x[1] + fit[5] * x[2], fit[0] * x[0] + fit[1] * x[1] + fit[2] * x[2]};
-        if (result.prefill <= 0.0) result.prefill = result.decode;
-        if (result.decode <= 0.0) result.decode = result.prefill;
-        return result;
+        return sumOfParts(nonNegativeFit(xx, xy), parts(cap));
     }
 
     /// The window as if it had done the job's mix of prefill and decode. It is expressed relative to the
@@ -111,34 +91,20 @@ class PhaseModel
     /// Returned unchanged if the window or the reference has no step data.
     PowAndPerfResult correct(const PowAndPerfResult& result, const PowAndPerfResult& reference) const
     {
-        const Total own = total(result);
-        const Total base = total(reference);
-        if (own.seconds <= 0.0 || own.joules <= 0.0 || base.seconds <= 0.0 || base.joules <= 0.0) return result;
+        if (result.phaseSteps_.seconds() <= 0.0 || reference.phaseSteps_.seconds() <= 0.0) return result;
+        const double cap = result.appliedPowerCapInWatts_, full = reference.appliedPowerCapInWatts_;
+        const double time = (prefillSeconds(cap) + decodeSeconds(cap)) / (prefillSeconds(full) + decodeSeconds(full));
+        const double energy = time * watts(cap) / watts(full);
+        if (!(time > 0.0) || !(energy > 0.0)) return result;
         PowAndPerfResult corrected = result;
-        corrected.instructionsCount_ = reference.getInstrPerSecond() * (base.seconds / own.seconds) * result.periodInSeconds_;
-        corrected.energyInJoules_ = reference.getEnergyPerInstr() * (own.joules / base.joules) * corrected.instructionsCount_;
+        corrected.instructionsCount_ = reference.getInstrPerSecond() / time * result.periodInSeconds_;
+        corrected.energyInJoules_ = reference.getEnergyPerInstr() * energy * corrected.instructionsCount_;
         corrected.averageCorePowerInWatts_ = corrected.energyInJoules_ / result.periodInSeconds_;
-        corrected.phasePower_ = {}; // corrected once
+        corrected.phaseSteps_ = {}; // corrected once
         return corrected;
     }
 
   private:
-    struct Total
-    {
-        double seconds {0.0};
-        double joules {0.0};
-    };
-
-    /// Time and energy of the work so far at the window's cap; nothing if the window saw no step.
-    Total total(const PowAndPerfResult& window) const
-    {
-        if (window.phasePower_.n <= 0.0) return {};
-        const double cap = window.appliedPowerCapInWatts_;
-        const double prefill = prefillSeconds(cap), decode = decodeSeconds(cap);
-        const auto power = watts(cap);
-        return {prefill + decode, power.prefill * prefill + power.decode * decode};
-    }
-
     // Time per unit of work at this cap, fitted through the windows and weighted by their work in this phase.
     template <std::size_t N, typename Parts>
     double secondsPerUnit(double cap, double PhaseSteps::*seconds, double PhaseSteps::*units, const Parts& parts) const
@@ -156,8 +122,12 @@ class PhaseModel
                 for (std::size_t k = 0; k < N; ++k) xx[i][k] += steps.*units * x[i] * x[k];
             }
         }
-        const auto fit = nonNegativeFit(xx, xy);
-        const auto x = parts(cap, work_);
+        return sumOfParts(nonNegativeFit(xx, xy), parts(cap, work_));
+    }
+
+    template <std::size_t N>
+    static double sumOfParts(const std::array<double, N>& fit, const std::array<double, N>& x)
+    {
         double sum = 0.0;
         for (std::size_t i = 0; i < N; ++i) sum += fit[i] * x[i];
         return sum;

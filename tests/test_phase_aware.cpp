@@ -137,7 +137,8 @@ private:
     Clock::time_point last_;
 };
 
-// A window with exact numbers, as if measured at this clock with this much of each phase.
+// A window with exact numbers, as if measured at this clock with this much of each phase. Both phases draw
+// the power of decode here, because DEPO fits one power curve.
 static PowAndPerfResult window(double mhz, double prefillSteps, double decodeSteps, double running)
 {
     PowAndPerfResult result;
@@ -147,11 +148,8 @@ static PowAndPerfResult window(double mhz, double prefillSteps, double decodeSte
     result.phaseSteps_ = {prefill, prefillSteps * 8192, decode, decodeSteps, decodeSteps * running};
     result.periodInSeconds_ = prefill + decode;
     result.instructionsCount_ = 4 * prefillSteps + 8 * decodeSteps;
-    result.energyInJoules_ = prefillWatts(mhz) * prefill + decodeWatts(mhz) * decode;
-    result.averageCorePowerInWatts_ = result.energyInJoules_ / result.periodInSeconds_;
-    const int prefillReadings = static_cast<int>(std::lround(10.0 * prefill)), decodeReadings = static_cast<int>(std::lround(10.0 * decode));
-    for (int i = 0; i < prefillReadings; ++i) result.phasePower_.add(1.0, prefillWatts(mhz));
-    for (int i = 0; i < decodeReadings; ++i) result.phasePower_.add(0.0, decodeWatts(mhz));
+    result.averageCorePowerInWatts_ = decodeWatts(mhz);
+    result.energyInJoules_ = result.averageCorePowerInWatts_ * result.periodInSeconds_;
     return result;
 }
 
@@ -175,18 +173,15 @@ static void testModel()
         for (const auto& test : tests) model.addWindow(test);
         model.setWork({0.0, work.prefillSteps * 8192.0, 0.0, static_cast<double>(work.decodeSteps), work.decodeRequests()});
 
-        for (const double mhz : {1900.0, 2500.0, SUSTAINED_MHZ}) 
-        {
-            CHECK(near(model.watts(mhz).prefill, prefillWatts(mhz), 1e-4));
-            CHECK(near(model.watts(mhz).decode, decodeWatts(mhz), 1e-4));
-        }
+        for (const double mhz : {1900.0, 2500.0, SUSTAINED_MHZ}) CHECK(near(model.watts(mhz), decodeWatts(mhz), 1e-6));
         // Every window gives the job's time and energy, also those that saw only one phase.
         for (const auto& test : tests)
         {
             const auto corrected = model.correct(test, reference);
             const double mhz = test.appliedPowerCapInWatts_;
             CHECK(near(reference.getInstrPerSecond() / corrected.getInstrPerSecond(), work.timeRatio(mhz), 1e-6));
-            CHECK(near(corrected.getEnergyPerInstr() / reference.getEnergyPerInstr(), work.energyRatio(mhz), 1e-6));
+            const double energy = work.timeRatio(mhz) * decodeWatts(mhz) / decodeWatts(MAX_MHZ);
+            CHECK(near(corrected.getEnergyPerInstr() / reference.getEnergyPerInstr(), energy, 1e-6));
             CHECK(near(model.correct(corrected, reference).getInstrPerSecond(), corrected.getInstrPerSecond(), 1e-9)); // corrected once
         }
         const auto same = model.correct(reference, reference);
@@ -209,6 +204,18 @@ static void testModel()
         sliver.phaseSteps_.promptTokens = 11;
         model.addWindow(sliver);
         CHECK(near(model.prefillSeconds(1400), 4.0, 0.2));
+    }
+
+    // An idle window (no steps, little power) does not change the power curve.
+    {
+        PhaseModel model;
+        model.start(reference, SUSTAINED_MHZ, reference.phaseSteps_);
+        for (const auto& test : tests) model.addWindow(test);
+        auto idle = window(2100, 0, 0, 0);
+        idle.periodInSeconds_ = 3.2;
+        idle.averageCorePowerInWatts_ = 15.0;
+        model.addWindow(idle);
+        CHECK(near(model.watts(2100), decodeWatts(2100), 1e-6));
     }
 
     // Without step data a window stays as measured.
