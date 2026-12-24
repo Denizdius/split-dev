@@ -4,8 +4,6 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
-#include <cstdlib>
-#include <string>
 #include <vector>
 
 #include "data_structures/power_and_perf_result.hpp"
@@ -79,23 +77,10 @@ class PhaseModel
         return work_.decodeSteps * secondsPerUnit<4>(mhz, &PhaseSteps::decodeSeconds, &PhaseSteps::decodeSteps, parts);
     }
 
-    /// TEST ONLY: the power curve to use; the default is the one of --phase-aware.
-    static std::string powerCurve()
-    {
-        const char* curve = std::getenv("DEPO_POWER_CURVE");
-        return curve && *curve ? curve : "default";
-    }
-
     /// Power of the GPU at this clock.
     double watts(double mhz) const
     {
-        // TEST ONLY: DEPO_POWER_CURVE=quadratic is a + b f + c f^2 without a sign rule, =f3 is a + b f^3.
-        const std::string curve = powerCurve();
-        const auto parts = [&](double f) {
-            const double x = speed(f);
-            if (curve == "quadratic") return std::array<double, 3> {1.0, x, x * x};
-            return std::array<double, 3> {std::pow(x, 3.0), 1.0, curve == "f3" ? 0.0 : std::pow(x, 9.0)};
-        };
+        const auto parts = [this](double f) { return std::array<double, 3> {std::pow(speed(f), 3.0), 1.0, std::pow(speed(f), 9.0)}; };
         std::array<double, 3> xy {};                // part x power
         std::array<std::array<double, 3>, 3> xx {}; // part x part
         for (const auto& window : windows_)
@@ -109,7 +94,7 @@ class PhaseModel
                 for (std::size_t k = 0; k < 3; ++k) xx[i][k] += weight * x[i] * x[k];
             }
         }
-        return sumOfParts(curve == "quadratic" ? freeFit(xx, xy) : nonNegativeFit(xx, xy), parts(mhz));
+        return sumOfParts(nonNegativeFit(xx, xy), parts(mhz));
     }
 
     /// The window as if it had done the job's mix of prefill and decode. It is expressed relative to the
@@ -180,22 +165,9 @@ class PhaseModel
         return best;
     }
 
-    // TEST ONLY: plain least squares; parts may be negative. With too few clocks the last part is left out.
-    static std::array<double, 3> freeFit(const std::array<std::array<double, 3>, 3>& xx, const std::array<double, 3>& xy)
-    {
-        std::array<double, 3> fit {};
-        for (const unsigned subset : {7U, 3U, 1U})
-        {
-            if (solve(xx, xy, subset, fit, true)) return fit;
-            fit = {};
-        }
-        return fit;
-    }
-
     // Gauss-Jordan elimination over the parts in the subset. False if they cannot be told apart or one is negative.
     template <std::size_t N>
-    static bool solve(std::array<std::array<double, N>, N> xx, std::array<double, N> xy, unsigned subset, std::array<double, N>& fit,
-                      bool allowNegative = false)
+    static bool solve(std::array<std::array<double, N>, N> xx, std::array<double, N> xy, unsigned subset, std::array<double, N>& fit)
     {
         const auto used = [subset](std::size_t i) { return (subset >> i & 1U) != 0; };
         const auto original = xx;
@@ -215,7 +187,7 @@ class PhaseModel
         {
             if (!used(i)) continue;
             fit[i] = xy[i] / xx[i][i];
-            if (fit[i] < 0.0 && !allowNegative) return false;
+            if (fit[i] < 0.0) return false;
         }
         return true;
     }
