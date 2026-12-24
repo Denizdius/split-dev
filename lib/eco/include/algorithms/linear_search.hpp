@@ -91,6 +91,7 @@ class LinearSearchAlgorithm : public SearchAlgorithm
         }
         updateChildStatus(childProcID, procStatus);
       }
+      logFinalScores(results, reference, criterion, *device);
       return static_cast<unsigned long>(criterion.pickBest(results, reference).appliedPowerCapInWatts_ * 1e6);
     }
 };

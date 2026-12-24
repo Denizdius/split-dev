@@ -106,6 +106,7 @@ class GoldenSectionSearchAlgorithm : public SearchAlgorithm
           updateChildStatus(childProcID, procStatus);
           if (!procStatus) break;
         }
+        logFinalScores(results, reference, criterion, *device);
         const auto bestResult = criterion.pickBest(results, reference);
         if (!(bestResult.appliedPowerCapInWatts_ > 0.0))
         {

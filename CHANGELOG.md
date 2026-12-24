@@ -9,7 +9,8 @@ see the versioning policy in the README.
 
 - DEPO `--clock-cap` (config `clockCap`): searches SM clock caps instead of power caps on one NVIDIA GPU, from the measured sustained clock down to `clockSearchMinPercent` (default 60%) of the max clock; `clockSearchMaxMHz` and `keepCapBandMHz` config keys.
 - DEPO `--decode-only` (config `decodeOnlyWindows`, needs `--perf-counter tokens`): test windows skip 0-token slices as the reference window does, prefill is timed separately from vLLM's engine steps, and `--en-perf-limit` is judged on decode and prefill together; `decodeOnlyPrefillWaitSec` config key.
-- DEPO `--load-corrected` (config `loadCorrectedSpeed`, needs `--decode-only`): scores speed and energy on decode step time corrected for the number of running requests, learned during each search.
+- DEPO `--load-corrected` (config `loadCorrectedSpeed`, needs `--decode-only`): scores speed and energy on decode step time corrected for the number of running requests, learned during each search. With clock caps the correction is fitted across all windows of a search, together with the effect of the clock.
+- DEPO `--clock-cap`: search windows leave out the power readings of their first 1.5 s, which still show the previous clock. Windows shorter than 2 s are extended to 2 s.
 - Initial hardware support matrix, including implementation and test coverage notes.
 - Added a CPU-only build mode that does not require CUDA or XPU libraries.
 - DEPO multi-GPU NVIDIA support: `--gpu 0,1,...` builds a `MultiCudaDevice` that applies one shared power cap to all listed GPUs and sums their power.
@@ -37,6 +38,8 @@ see the versioning policy in the README.
 
 ### Fixed
 
+- `--keep-cap`: the reference window of every later search runs uncapped again. It ran at the kept cap, so `--en-perf-limit` allowed the performance loss once more in every search, and `--eds` drifted down too. With `--async`, the other GPUs still keep their caps during each GPU's reference window.
+- `--decode-only` with `--en-perf-limit`: prompt tokens per generated token are no longer overestimated when the search starts inside the first batch, and prefill speed is scaled from the measured sustained clock also when `clockSearchMaxMHz` is set.
 - Linear search and GSS keep their micro-unit values in 64-bit integers, so ranges above about 2147 units (MHz in clock-cap mode) no longer overflow.
 - Fixed several worker processes overwriting one `kernels_count` file: the CUPTI injection now writes `kernels_count.<pid>` per process and DEPO sums them.
 - Updated the README to refer to the actual `config.yaml` configuration file.

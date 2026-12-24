@@ -1,6 +1,10 @@
 // Load-corrected step time: learning the cost of a running request from decode steps, and
 // using it for speed and energy. No GPU needed.
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <utility>
+#include <vector>
 
 #include "check.hpp"
 #include "optimization_criterion.hpp"
@@ -113,6 +117,53 @@ int main()
         CHECK(energy.pickBest({good, poor}, flatReference).appliedPowerCapInWatts_ == 80.0);
         // Nothing beats the reference: it is returned.
         CHECK(energy.pickBest({window(0.5, POWER_W, {30}, 50.0)}, flatReference).appliedPowerCapInWatts_ == 100.0);
+    }
+
+    // Clock caps, one search over a batch whose requests finish: every window has its own range of
+    // running requests, and step time bends with the load (made-up curve).
+    // Slopes from inside the windows misjudge the clocks; the fit across the windows does not.
+    {
+        const auto stepSeconds = [](double running) {
+            const double n = running / 128.0;
+            return 1e-3 * (3.0 + 12.0 * n - 5.0 * n * n);
+        };
+        const auto slowdown = [](double clock) { return std::pow(2865.0 / clock, 0.4); };
+        const auto clockWindow = [&](double clock, int from, int to) {
+            DecodeSteps steps;
+            for (int running = from; running >= to; --running) steps[running] = {15.0, 15.0 * stepSeconds(running) * slowdown(clock)};
+            return steps;
+        };
+        const auto reference = clockWindow(2865, 100, 80);
+        const std::vector<std::pair<double, DecodeSteps>> tests {
+            {2240, clockWindow(2240, 78, 64)}, {2479, clockWindow(2479, 62, 54)}, {2626, clockWindow(2626, 54, 48)},
+            {2388, clockWindow(2388, 128, 110)}, {2535, clockWindow(2535, 108, 92)}};
+        const auto worstError = [&](StepLoadModel& model) {
+            model.addWindow(reference, 3090.0); // capped at the max clock, ran at the sustained one
+            for (const auto& [clock, steps] : tests) model.addWindow(steps, clock);
+            double worst = 0.0;
+            for (const auto& [clock, steps] : tests)
+            {
+                worst = std::max(worst, std::abs(model.speed(steps) / model.speed(reference) * slowdown(clock) - 1.0));
+            }
+            return worst;
+        };
+        StepLoadModel within, across;
+        across.setFullSpeedClock(2865.0);
+        const double errorWithin = worstError(within), errorAcross = worstError(across);
+        std::fprintf(stderr, "worst speed error: %.3f within windows, %.3f across\n", errorWithin, errorAcross);
+        CHECK(errorWithin > 0.04);
+        CHECK(errorAcross < 0.03);
+        CHECK(near(across.load(60) / across.load(90), stepSeconds(60) / stepSeconds(90), 0.03));
+
+        // Nothing to learn the load from: steps per second decide.
+        StepLoadModel flat;
+        flat.setFullSpeedClock(2865.0);
+        flat.addWindow({{8, {300.0, 3.0}}}, 3090.0);
+        flat.addWindow({{8, {270.0, 3.0}}}, 2400.0);
+        CHECK(near(flat.speed({{8, {270.0, 3.0}}}) / flat.speed({{8, {300.0, 3.0}}}), 0.9, 1e-6));
+
+        across.clear();
+        CHECK(across.load(60) == 1.0);
     }
 
     // Pooled windows (testPhaseRepeats, poly validation) pool their steps.

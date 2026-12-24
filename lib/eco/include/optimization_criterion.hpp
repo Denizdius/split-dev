@@ -21,6 +21,7 @@
 #include <memory>
 #include <vector>
 #include "data_structures/power_and_perf_result.hpp"
+#include "reference_prefill.hpp"
 #include "step_load_model.hpp"
 
 class OptimizationCriterion
@@ -41,6 +42,13 @@ class OptimizationCriterion
     void setLoadModel(std::shared_ptr<const StepLoadModel> model)
     {
       loadModel_ = std::move(model);
+    }
+
+    // Judge the performance limit on the latest prefill estimates instead of those the reference
+    // window ended with. Like the load model, they keep improving during a search.
+    void setPrefill(std::shared_ptr<const ReferencePrefill> prefill)
+    {
+      prefill_ = std::move(prefill);
     }
 
     PowAndPerfResult corrected(
@@ -121,8 +129,17 @@ class OptimizationCriterion
       const PowAndPerfResult& reference) const
     {
       const double decodeSpeed = corrected(result, reference).getInstrPerSecond();
-      const double referencePrefillSpeed = reference.getPromptTokensPerSecond();
-      if (!hasPerformanceLimit() || referencePrefillSpeed <= 0.0 || reference.promptTokensPerToken_ <= 0.0)
+      double referencePrefillSpeed = reference.getPromptTokensPerSecond();
+      double promptTokensPerToken = reference.promptTokensPerToken_;
+      if (prefill_ && prefill_->promptTokensPerToken() > 0.0)
+      {
+        promptTokensPerToken = prefill_->promptTokensPerToken();
+      }
+      if (prefill_ && reference.fullPrefillSpeedCap_ > 0.0 && prefill_->promptTokensPerSecond() > 0.0)
+      {
+        referencePrefillSpeed = prefill_->promptTokensPerSecond();
+      }
+      if (!hasPerformanceLimit() || referencePrefillSpeed <= 0.0 || promptTokensPerToken <= 0.0)
       {
         return decodeSpeed;
       }
@@ -140,7 +157,7 @@ class OptimizationCriterion
       {
         return 0.0;
       }
-      return 1.0 / (1.0 / decodeSpeed + reference.promptTokensPerToken_ / prefillSpeed);
+      return 1.0 / (1.0 / decodeSpeed + promptTokensPerToken / prefillSpeed);
     }
 
     bool isFeasible(
@@ -195,4 +212,5 @@ class OptimizationCriterion
     double maxPerformanceLoss_;
     double k_;
     std::shared_ptr<const StepLoadModel> loadModel_;
+    std::shared_ptr<const ReferencePrefill> prefill_;
 };

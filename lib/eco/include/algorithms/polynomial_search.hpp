@@ -107,6 +107,7 @@ class PolynomialSearchAlgorithm : public SearchAlgorithm
             else samples.push_back(validation);
         }
 
+        logFinalScores(samples, reference, criterion, *device);
         const auto bestResult = criterion.pickBest(samples, reference);
 
         if (!(bestResult.appliedPowerCapInWatts_ > 0.0))

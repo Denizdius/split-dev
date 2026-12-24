@@ -49,9 +49,12 @@ class SearchAlgorithm
       Logger& logger)
     {
       auto pauseInMicroSeconds = powerSamplingPeriodInMilliSeconds * 1000;
+      SettledPower settledPower(deviceState.getDevice()->powerSettleSeconds());
+      tuningTimeWindowInMicroSeconds = settledPower.windowUs(tuningTimeWindowInMicroSeconds);
       usleep(pauseInMicroSeconds);
       deviceState.sample();
       auto resultAccumulator = deviceState.getCurrentPowerAndPerf();
+      settledPower.add(resultAccumulator);
 
       while (tuningTimeWindowInMicroSeconds > pauseInMicroSeconds)
       {
@@ -60,13 +63,37 @@ class SearchAlgorithm
         auto tmp = deviceState.getCurrentPowerAndPerf(trigger);
         logger.logPowerLogLine(deviceState, tmp);
         resultAccumulator += tmp;
+        settledPower.add(tmp);
         tuningTimeWindowInMicroSeconds -= pauseInMicroSeconds;
 
         updateChildStatus(childProcID, procStatus);
         if (!procStatus) break;
       }
 
+      settledPower.apply(resultAccumulator);
       return resultAccumulator;
+    }
+
+    // Speed and energy that the final pick is based on. The load correction keeps learning, so they can
+    // differ from what was printed after each window.
+    static void logFinalScores(
+      const std::vector<PowAndPerfResult>& results,
+      const PowAndPerfResult& reference,
+      const OptimizationCriterion& criterion,
+      const Device& device)
+    {
+      const auto& options = device.decodeWindowOptions();
+      if (!options.enabled || !options.loadModel) return;
+      std::ostringstream oss;
+      oss << std::fixed << std::setprecision(3) << "# Final scores (cap: speed, energy vs reference):";
+      for (const auto& result : results)
+      {
+        const auto corrected = criterion.corrected(result, reference);
+        oss << " " << std::setprecision(0) << result.appliedPowerCapInWatts_ << std::setprecision(3) << ": "
+            << criterion.speed(result, reference) / criterion.speed(reference, reference) << ", "
+            << corrected.getEnergyPerInstr() / reference.getEnergyPerInstr() << ";";
+      }
+      std::cout << oss.str() << "\n";
     }
 
     // Applies the cap, measures it searchSampleRepeats() times and returns the
@@ -104,6 +131,7 @@ class SearchAlgorithm
             decodeOnly.minRelativeDecodeSpeed * reference.getInstrPerSecond(),
             procStatus,
             childProcID);
+          if (decodeOnly.prefill) decodeOnly.prefill->addTestWindow(sample, reference.fullPrefillSpeedCap_);
           std::cout << "# Decode-only window: " << window.summary(sample) << "\n";
           if (decodeOnly.loadModel)
           {

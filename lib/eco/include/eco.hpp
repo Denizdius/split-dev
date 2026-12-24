@@ -150,7 +150,7 @@ class Eco
     std::vector<int> prepareListOfPowerCapsInMicroWatts(/*Domain = PowerCapDomain::PKG*/);
     void singleAppRunAndPowerSample(char* const*);
     FinalPowerAndPerfResult multipleAppRunAndPowerSample(char* const*, int, std::optional<std::reference_wrapper<std::stringstream>> = std::nullopt);
-    PowAndPerfResult checkPowerAndPerformance(int);
+    PowAndPerfResult checkPowerAndPerformance(int usPeriod, double powerSettleSeconds = 0.0);
     PowAndPerfResult measureReferenceWindow(int usPeriod, pid_t childPid, int& procStatus);
     void reportResult(double = 0.0, double = 0.0);
     void waitForTuningTrigger(int&, int);

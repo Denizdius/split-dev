@@ -24,6 +24,7 @@
 #include <cpucounters.h>
 #include "eco_constants.hpp"
 #include "devices/kernel_counter.hpp"
+#include "reference_prefill.hpp"
 #include "step_load_model.hpp"
 
 /// Decode-only windows (DEPO --decode-only): how the reference and test windows treat 0-token slices.
@@ -40,6 +41,8 @@ struct DecodeWindowOptions
     double maxSkipSec {0.0};
     /// Load-corrected speed (DEPO --load-corrected): record decode steps and learn from every window. Null = off.
     std::shared_ptr<StepLoadModel> loadModel;
+    /// Performance limit: what is known about prefill, updated by every test window. Null = off.
+    std::shared_ptr<ReferencePrefill> prefill;
 };
 
 class Device
@@ -87,6 +90,10 @@ public:
     // so the search algorithms run unchanged. Returns false if the device cannot do it.
     virtual bool enableClockCapMode() { return false; }
     virtual bool isClockCapMode() const { return false; }
+    /// How long after a cap change the power reading still shows the cap before it (see SettledPower).
+    /// Clock caps: 1.5 s, chosen from tests on an RTX 4070 Ti and a 5070 Ti; 1 s was too short.
+    /// Power caps: none, the reading followed within one refresh (RTX 4070 Ti).
+    virtual double powerSettleSeconds() const { return isClockCapMode() ? 1.5 : 0.0; }
     /// Current SM clock (MHz), if the device reports one.
     virtual std::optional<unsigned> getCurrentSmClockMHz() const { return std::nullopt; }
     /// Highest SM clock the device can run (max boost, MHz), if the device reports one.

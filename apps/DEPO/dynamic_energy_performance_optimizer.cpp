@@ -377,7 +377,8 @@ int main (int argc, char *argv[])
             std::cerr << "[DEPO] --clock-cap needs an NVIDIA GPU (--gpu N) whose SM clock can be capped (root).\n";
             return 1;
         }
-        std::cout << "[DEPO] --clock-cap: searching SM clock caps. In power_log.csv the P_cap[W] column holds the clock cap in MHz.\n";
+        std::cout << "[DEPO] --clock-cap: searching SM clock caps. In power_log.csv the P_cap[W] column holds the clock cap in MHz. "
+                     "Search windows skip the power readings of their first 1.5 s and last at least 2 s.\n";
     }
     if (optionsMap.count("decode-only") || eco->decodeOnlyRequestedInConfig())
     {
