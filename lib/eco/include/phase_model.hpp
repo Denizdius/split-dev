@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <vector>
 
 #include "data_structures/power_and_perf_result.hpp"
@@ -15,7 +16,7 @@
 // and how much energy?
 //
 //   time(f)   = prompt tokens x prefill time per prompt token(f) + decode steps x time per decode step(f)
-//   energy(f) = decode power(f) x (decode time(f) + q x prefill time(f)),   q = prefill power / decode power
+//   energy(f) = decode power(f) x (decode time(f) + q(f) x prefill time(f)),   q = prefill power / decode power
 //
 // The amounts of work are the same for every f, so only the four measured quantities differ:
 //  - Time per prompt token and per decode step: a + b / f, fitted through all windows of the search.
@@ -23,8 +24,9 @@
 //    without one of the phases needs no special case: that phase comes from the other windows.
 //    Decode steps also take longer with more running requests, which change a lot inside a batch. So their
 //    fit has a third part, c x running requests, and every cap is scored at the average number of the job.
-//  - q: one number, learned from how power moves with the share of prefill inside the windows.
-//  - Decode power: the window's average power with the effect of its prefill share taken out.
+//  - q(f): the power of each phase is a + b x f^3, fitted through the power readings of all windows. Prefill
+//    computes more, so its power rises faster with the clock: q can be 1.2 at full speed and 0.95 at 2100 MHz.
+//  - Decode power: the window's own average power with the effect of its prefill share taken out.
 class PhaseModel
 {
   public:
@@ -56,24 +58,36 @@ class PhaseModel
         return work_.decodeSteps * secondsPerUnit(cap, &PhaseSteps::decodeSeconds, &PhaseSteps::decodeSteps, &PhaseSteps::decodeRequests);
     }
 
-    /// q: prefill power / decode power, the average over the windows that saw the share of prefill change.
-    double prefillPowerRatio() const
+    /// q: prefill power / decode power at this cap. 1 if no reading saw prefill, or none saw decode.
+    double prefillPowerRatio(double cap) const
     {
-        double sum = 0.0, weights = 0.0;
+        // Parts: decode power that follows the clock, fixed decode power, and the same two for prefill.
+        std::array<double, 4> xy {};
+        std::array<std::array<double, 4>, 4> xx {};
         for (const auto& window : windows_)
         {
             const auto& p = window.phasePower_;
-            if (p.n < 2.0) continue;
-            const double spread = p.shareShare - p.share * p.share / p.n;
-            if (spread < MIN_SPREAD) continue;
-            const double slope = (p.shareWatts - p.share * p.watts / p.n) / spread;
-            const double decodeWatts = (p.watts - slope * p.share) / p.n;
-            if (decodeWatts <= 0.0) continue;
-            sum += spread * (slope / decodeWatts);
-            weights += spread;
+            const std::array<double, 2> x {cubed(window.appliedPowerCapInWatts_), 1.0};
+            const double decodeDecode = p.n - 2.0 * p.share + p.shareShare; // sums of (1 - share)^2 ...
+            const double decodePrefill = p.share - p.shareShare;            // ... and (1 - share) x share
+            for (int i = 0; i < 2; ++i)
+            {
+                xy[i] += x[i] * (p.watts - p.shareWatts);
+                xy[i + 2] += x[i] * p.shareWatts;
+                for (int k = 0; k < 2; ++k)
+                {
+                    xx[i][k] += x[i] * x[k] * decodeDecode;
+                    xx[i][k + 2] += x[i] * x[k] * decodePrefill;
+                    xx[i + 2][k] += x[i] * x[k] * decodePrefill;
+                    xx[i + 2][k + 2] += x[i] * x[k] * p.shareShare;
+                }
+            }
         }
-        // Prefill drew 22-67% more power than decode in our fixed-clock logs; the bounds only stop outliers.
-        return weights > 0.0 ? std::clamp(1.0 + sum / weights, 1.0, 2.0) : 1.0;
+        const auto fit = nonNegativeFit(xx, xy);
+        const double decodeWatts = fit[0] * cubed(cap) + fit[1];
+        const double prefillWatts = fit[2] * cubed(cap) + fit[3];
+        if (decodeWatts <= 0.0 || prefillWatts <= 0.0) return 1.0;
+        return std::clamp(prefillWatts / decodeWatts, 0.5, 2.0); // the bounds only stop outliers
     }
 
     /// The window as if it had done the job's mix of prefill and decode. It is expressed relative to the
@@ -93,8 +107,6 @@ class PhaseModel
     }
 
   private:
-    static constexpr double MIN_SPREAD = 0.5; // about one reading in pure prefill and one in pure decode
-
     struct Total
     {
         double seconds {0.0};
@@ -108,7 +120,7 @@ class PhaseModel
         if (p.n <= 0.0) return {};
         const double prefill = prefillSeconds(window.appliedPowerCapInWatts_);
         const double decode = decodeSeconds(window.appliedPowerCapInWatts_);
-        const double q = prefillPowerRatio();
+        const double q = prefillPowerRatio(window.appliedPowerCapInWatts_);
         const double decodeWatts = (p.watts / p.n) / (1.0 + (q - 1.0) * p.share / p.n);
         return {prefill + decode, decodeWatts * (decode + q * prefill)};
     }
@@ -141,27 +153,30 @@ class PhaseModel
 
     // Improves one part at a time until nothing changes. The part that follows the clock goes first, so if all
     // windows ran at one cap, it gets all of the time.
-    static std::array<double, 3> nonNegativeFit(const std::array<std::array<double, 3>, 3>& xx, const std::array<double, 3>& xy)
+    template <std::size_t N>
+    static std::array<double, N> nonNegativeFit(const std::array<std::array<double, N>, N>& xx, const std::array<double, N>& xy)
     {
-        std::array<double, 3> fit {};
+        std::array<double, N> fit {};
         for (int round = 0; round < 100000; ++round)
         {
             double change = 0.0;
-            for (int i = 0; i < 3; ++i)
+            for (std::size_t i = 0; i < N; ++i)
             {
                 if (xx[i][i] <= 0.0) continue;
-                const double rest = xy[i] - xx[i][0] * fit[0] - xx[i][1] * fit[1] - xx[i][2] * fit[2];
+                double rest = xy[i];
+                for (std::size_t k = 0; k < N; ++k) rest -= xx[i][k] * fit[k];
                 const double better = std::max(0.0, fit[i] + rest / xx[i][i]);
                 change = std::max(change, std::abs(better - fit[i]) * xx[i][i]);
                 fit[i] = better;
             }
-            if (change <= 1e-13 * xy[1]) break;
+            if (change <= 1e-13 * *std::max_element(xy.begin(), xy.end())) break;
         }
         return fit;
     }
 
     /// The cap of the uncapped reference, which is the first window.
     double fullCap() const { return windows_.empty() ? 1.0 : limited(windows_.front().appliedPowerCapInWatts_); }
+    double cubed(double cap) const { return std::pow(limited(cap) / fullCap(), 3.0); }
     double limited(double cap) const { return fullSpeedCap_ > 0.0 ? std::min(cap, fullSpeedCap_) : cap; }
 
     std::vector<PowAndPerfResult> windows_;

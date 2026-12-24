@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <sys/wait.h>
 #include "child_status.hpp"
 #include "logging/both_stream.hpp"
@@ -94,7 +95,10 @@ class SearchAlgorithm
         oss << std::fixed << std::setprecision(0) << "# Phase-aware: job so far " << phases->work().promptTokens
             << " prompt tokens, " << phases->work().decodeSteps << " decode steps; uncapped that is "
             << (prefill + decode > 0.0 ? 100.0 * prefill / (prefill + decode) : 0.0) << "% prefill time; prefill draws "
-            << std::setprecision(2) << phases->prefillPowerRatio() << "x the power of decode.\n";
+            << std::setprecision(2) << phases->prefillPowerRatio(full) << "x the power of decode uncapped";
+        double lowest = full;
+        for (const auto& result : results) lowest = std::min(lowest, result.appliedPowerCapInWatts_);
+        oss << ", " << phases->prefillPowerRatio(lowest) << "x at " << std::setprecision(0) << lowest << ".\n";
       }
       oss << std::fixed << std::setprecision(3) << "# Final scores (cap: speed, energy vs reference):";
       for (const auto& result : results)
