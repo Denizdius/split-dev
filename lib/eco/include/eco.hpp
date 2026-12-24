@@ -130,6 +130,7 @@ class Eco
     bool pairCheck_ {false};
     bool collectClockSamples_ {false}; // checkPowerAndPerformance records the SM clock while set
     std::vector<unsigned> clockSamples_;
+    double referencePeakWatts_ {0.0}; // highest power reading in the reference window (--phase-aware)
     std::thread signalThread_;
     std::atomic<bool> signalThreadStop_ {false};
     std::vector<double> lastPerGpuCapsW_;

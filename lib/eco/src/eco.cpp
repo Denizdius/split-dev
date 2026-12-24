@@ -351,8 +351,13 @@ PowAndPerfResult Eco::measureReferenceWindow(int usPeriod, pid_t childPid, int& 
     };
     if (device_->phaseModel())
     {
+        referencePeakWatts_ = 0.0;
+        const auto onSlice = [&](const PowAndPerfResult& slice) {
+            sampleClock();
+            referencePeakWatts_ = std::max(referencePeakWatts_, slice.averageCorePowerInWatts_);
+        };
         const auto reference = PhaseWindow::measure(
-            usPeriod, cfg_.msPause_, devStateGlobal_, trigger_, logger_, procStatus, childPid, sampleClock);
+            usPeriod, cfg_.msPause_, devStateGlobal_, trigger_, logger_, procStatus, childPid, onSlice);
         std::cout << "[DEPO] Phase-aware reference window: " << PhaseWindow::summary(reference) << ".\n";
         return reference;
     }
@@ -916,8 +921,23 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                         phases->start(referenceRun, clockMode ? referenceRun.fullPrefillSpeedCap_ : 0.0, device_->getPhaseSteps());
                         if (referenceRun.phaseSteps_.seconds() <= 0.0)
                         {
-                            std::cerr << "[DEPO] Warning: --phase-aware saw no vLLM steps in the reference window; "
-                                      << "this search scores plain windows.\n";
+                            const bool noClock = !clockMode && referenceRun.clockMHz_ <= 0.0;
+                            std::cerr << "[DEPO] Warning: --phase-aware "
+                                      << (noClock ? "cannot read the GPU clock" : "saw no vLLM steps in the reference window")
+                                      << "; this search scores plain windows.\n";
+                        }
+                        if (!clockMode && cfg_.searchMaxPowerW_ <= 0)
+                        {
+                            // Caps above what the GPU draws hardly change anything, and the search could not compare them.
+                            device_->setSearchBoundsInWatts(std::nullopt);
+                            const auto hw = device_->getMinMaxLimitInWatts();
+                            const unsigned lo = std::max(static_cast<unsigned>(std::max(cfg_.searchMinPowerW_, 0)), hw.first);
+                            const unsigned hi = std::min(static_cast<unsigned>(std::ceil(referencePeakWatts_)), hw.second);
+                            if (hi > lo) baseBounds = std::make_pair(lo, hi);
+                            std::cout << "[DEPO] The GPU draws up to " << hi << " W uncapped; "
+                                      << (hi > lo ? "searching power caps " + std::to_string(lo) + "-" + std::to_string(hi) + " W.\n"
+                                                  : "no power cap in the search range can slow it down.\n");
+                            resetBounds();
                         }
                     }
                     if (device_->usesIndependentSubdevicePowerCaps())

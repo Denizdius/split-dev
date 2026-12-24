@@ -67,12 +67,15 @@ struct PowAndPerfResult {
     double promptTokensPerToken_ {0.0}; // the app's prompt tokens per generated token so far
     DecodeSteps decodeSteps_; // decode-only engine steps in the window (--load-corrected); empty = not recorded
     PhaseSteps phaseSteps_; // vLLM steps finished in the window, by phase (--phase-aware)
+    double clockMHz_ {0.0}; // mean SM clock in the window (--phase-aware with power caps); 0 = not recorded
     // Reference only, clock-cap mode: the clock (MHz) at which prefill ran at full speed; 0 = unknown.
     double fullPrefillSpeedCap_ {0.0};
     double getPromptTokensPerSecond() const { return prefillSeconds_ > 0.0 ? prefillPromptTokens_ / prefillSeconds_ : 0.0; }
 
     friend PowAndPerfResult& operator+=(PowAndPerfResult& left, const PowAndPerfResult& right)
     {
+        left.clockMHz_ = (left.clockMHz_ * left.periodInSeconds_ + right.clockMHz_ * right.periodInSeconds_)
+            / (left.periodInSeconds_ + right.periodInSeconds_);
         left.instructionsCount_ += right.instructionsCount_;
         left.periodInSeconds_ += right.periodInSeconds_;
         left.energyInJoules_ += right.energyInJoules_;

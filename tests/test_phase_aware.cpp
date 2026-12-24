@@ -27,6 +27,14 @@ static double decodeStepTime(double mhz) { return 0.9 + 0.1 * std::pow(ratio(mhz
 static double decodeWatts(double mhz) { return 50.0 + 100.0 * std::pow(ratio(mhz), 3.0); }
 static double prefillWatts(double mhz) { return 20.0 + 190.0 * std::pow(ratio(mhz), 3.0); } // 1.4 x decode at full speed, 0.98 x at 1900 MHz
 
+// With a power cap the GPU runs at the highest clock whose power stays below the cap, so the clocks of the phases differ.
+static double clockAt(double watts, double (*power)(double))
+{
+    double mhz = SUSTAINED_MHZ;
+    while (mhz > 1000.0 && power(mhz) > watts) mhz -= 5.0;
+    return mhz;
+}
+
 static constexpr double SECONDS_PER_REQUEST = 0.01; // relative to a decode step
 
 // A batch of long prompts: prefill steps of 8192 tokens, then decode steps, and again.
@@ -49,17 +57,18 @@ struct Workload
         return decodeStepS * (decodeSteps * decodeStepTime(mhz) + SECONDS_PER_REQUEST * decodeRequests());
     }
 
-    double seconds(double mhz) const
+    double seconds(double prefillMhz, double decodeMhz) const
     {
-        return prefillSteps * prefillStepS * prefillStepTime(mhz) + decodeSeconds(mhz);
+        return prefillSteps * prefillStepS * prefillStepTime(prefillMhz) + decodeSeconds(decodeMhz);
     }
-    double joules(double mhz) const
+    double joules(double prefillMhz, double decodeMhz) const
     {
-        return prefillWatts(mhz) * prefillSteps * prefillStepS * prefillStepTime(mhz)
-            + decodeWatts(mhz) * decodeSeconds(mhz);
+        return prefillWatts(prefillMhz) * prefillSteps * prefillStepS * prefillStepTime(prefillMhz)
+            + decodeWatts(decodeMhz) * decodeSeconds(decodeMhz);
     }
-    double timeRatio(double mhz) const { return seconds(mhz) / seconds(MAX_MHZ); }
-    double energyRatio(double mhz) const { return joules(mhz) / joules(MAX_MHZ); }
+    double timeRatio(double mhz) const { return timeRatio(mhz, mhz); }
+    double timeRatio(double prefillMhz, double decodeMhz) const { return seconds(prefillMhz, decodeMhz) / seconds(MAX_MHZ, MAX_MHZ); }
+    double energyRatio(double prefillMhz, double decodeMhz) const { return joules(prefillMhz, decodeMhz) / joules(MAX_MHZ, MAX_MHZ); }
 };
 
 static const Workload LONG_PROMPTS {0.10, 0.008, 20, 60}; // ~80% prefill time, like RULER
@@ -70,33 +79,45 @@ static const Workload BIG_BATCH {0.10, 0.008, 1, 1300, 128}; // 18 s of decode p
 class PhaseDevice : public Device
 {
 public:
-    explicit PhaseDevice(const Workload& work) : work_(work), last_(Clock::now()) { stepLeft_ = 1.0; }
+    /// next: the workload from nextAtS seconds on.
+    explicit PhaseDevice(const Workload& work, bool powerCaps = false, double nextAtS = 1e9, const Workload& next = {})
+        : work_(work), next_(next), nextAtS_(nextAtS), powerCaps_(powerCaps), last_(Clock::now()) {}
     std::string getName() const override { return "PhaseDevice"; }
-    std::pair<unsigned, unsigned> getMinMaxLimitInWatts() const override { return applySearchBounds({210, MAX_MHZ}); }
+    std::pair<unsigned, unsigned> getMinMaxLimitInWatts() const override { return applySearchBounds(powerCaps_ ? POWER_RANGE : std::make_pair(210U, MAX_MHZ)); }
+    static constexpr std::pair<unsigned, unsigned> POWER_RANGE {90, 285};
     double getPowerLimitInWatts() const override { return cap_; }
     void setPowerLimitInMicroWatts(unsigned long v) override { advance(); cap_ = std::round(v / 1e6); }
-    void restoreDefaultLimits() override { advance(); cap_ = MAX_MHZ; }
+    void restoreDefaultLimits() override { advance(); cap_ = fullCap(); }
     void reset() override {}
     unsigned long long getPerfCounter() const override { self().advance(); return tokens_; }
     PhaseSteps getPhaseSteps() const override { self().advance(); return steps_; }
-    // Average of the last second, as NVML reports it.
+    // NVML reports an average; after a power cap it follows faster than after a clock cap.
     double getCurrentPowerInWatts(std::optional<Domain>) const override
     {
         self().advance();
         const auto& past = history_.front();
-        return clock_ > past.first ? (joules_ - past.second) / (clock_ - past.first) : decodeWatts(cap_);
+        return clock_ > past.first ? (joules_ - past.second) / (clock_ - past.first) : decodeWatts(mhz(false));
     }
     std::string getDeviceTypeString() const override { return "phase"; }
     void triggerPowerApiSample() override {}
     bool enableClockCapMode() override { return true; }
-    bool isClockCapMode() const override { return true; }
-    double powerSettleSeconds() const override { return 1.0; }
-    std::optional<unsigned> getCurrentSmClockMHz() const override { return static_cast<unsigned>(std::min(cap_, SUSTAINED_MHZ)); }
+    bool isClockCapMode() const override { return !powerCaps_; }
+    double powerSettleSeconds() const override { return powerCaps_ ? 0.0 : averageS(); }
+    // With power caps every 10th reading fails.
+    std::optional<unsigned> getCurrentSmClockMHz() const override
+    {
+        if (powerCaps_ && ++self().clockReadings_ % 10 == 0) return std::nullopt;
+        return static_cast<unsigned>(std::min(mhz(step_ < work_.prefillSteps), SUSTAINED_MHZ));
+    }
     std::optional<unsigned> getMaxSmClockMHz() const override { return MAX_MHZ; }
 
 private:
     using Clock = std::chrono::steady_clock;
     PhaseDevice& self() const { return const_cast<PhaseDevice&>(*this); }
+
+    double averageS() const { return powerCaps_ ? 0.5 : 1.0; }
+    double fullCap() const { return powerCaps_ ? POWER_RANGE.second : MAX_MHZ; }
+    double mhz(bool prefill) const { return powerCaps_ ? clockAt(cap_, prefill ? prefillWatts : decodeWatts) : cap_; }
 
     void advance()
     {
@@ -106,13 +127,14 @@ private:
         while (left > 0.0)
         {
             const bool prefill = step_ < work_.prefillSteps;
-            const double full = prefill ? work_.prefillStepS * prefillStepTime(cap_) : work_.decodeStepS
-                * (decodeStepTime(cap_) + SECONDS_PER_REQUEST * std::round(work_.running(step_ - work_.prefillSteps)));
+            const double clock = mhz(prefill);
+            const double full = prefill ? work_.prefillStepS * prefillStepTime(clock) : work_.decodeStepS
+                * (decodeStepTime(clock) + SECONDS_PER_REQUEST * std::round(work_.running(step_ - work_.prefillSteps)));
             const double used = std::min(left, stepLeft_ * full);
             stepLeft_ -= used / full;
             stepRun_ += used;
             clock_ += used;
-            joules_ += used * (prefill ? prefillWatts(cap_) : decodeWatts(cap_));
+            joules_ += used * (prefill ? prefillWatts(clock) : decodeWatts(clock));
             left -= used;
             if (stepLeft_ > 1e-9) break;
             if (prefill) { steps_.prefillSeconds += stepRun_; steps_.promptTokens += 8192; tokens_ += 4; }
@@ -121,13 +143,17 @@ private:
             step_ = (step_ + 1) % (work_.prefillSteps + work_.decodeSteps);
             stepLeft_ = 1.0;
             stepRun_ = 0.0;
+            if (clock_ >= nextAtS_ && step_ == 0) { work_ = next_; nextAtS_ = 1e9; }
         }
         history_.push_back({clock_, joules_});
-        while (history_.size() > 1 && clock_ - history_[1].first >= 1.0) history_.pop_front();
+        while (history_.size() > 1 && clock_ - history_[1].first >= averageS()) history_.pop_front();
     }
 
-    Workload work_;
-    double cap_ {MAX_MHZ};
+    Workload work_, next_;
+    double nextAtS_;
+    bool powerCaps_;
+    unsigned clockReadings_ {0};
+    double cap_ {fullCap()};
     int step_ {0};
     double stepLeft_ {1.0}, stepRun_ {0.0};
     double clock_ {0.0}, joules_ {0.0};
@@ -171,7 +197,7 @@ static void testModel()
         PhaseModel model;
         model.start(reference, SUSTAINED_MHZ, reference.phaseSteps_);
         for (const auto& test : tests) model.addWindow(test);
-        model.setWork({0.0, work.prefillSteps * 8192.0, 0.0, static_cast<double>(work.decodeSteps), work.decodeRequests()});
+        model.setTotal({0.0, work.prefillSteps * 8192.0, 0.0, static_cast<double>(work.decodeSteps), work.decodeRequests()});
 
         for (const double mhz : {1900.0, 2500.0, SUSTAINED_MHZ}) CHECK(near(model.watts(mhz), decodeWatts(mhz), 1e-6));
         // Every window gives the job's time and energy, also those that saw only one phase.
@@ -206,6 +232,46 @@ static void testModel()
         CHECK(near(model.prefillSeconds(1400), 4.0, 0.2));
     }
 
+    // With power caps only the measured clock counts, not the cap: two caps can give the same clock.
+    {
+        auto full = reference;
+        full.appliedPowerCapInWatts_ = 285.0;
+        full.clockMHz_ = SUSTAINED_MHZ;
+        PhaseModel model;
+        model.start(full, 0.0, full.phaseSteps_);
+        std::vector<PowAndPerfResult> capped = tests;
+        capped.push_back(window(2300, 5, 100, 60));
+        for (std::size_t i = 0; i < capped.size(); ++i)
+        {
+            capped[i].clockMHz_ = capped[i].appliedPowerCapInWatts_;
+            capped[i].appliedPowerCapInWatts_ = 100.0 + 10.0 * i;
+            model.addWindow(capped[i]);
+        }
+        for (const auto& test : capped)
+        {
+            const double time = full.getInstrPerSecond() / model.correct(test, full).getInstrPerSecond();
+            const auto batch = [](double mhz) { return 20 * 0.10 * prefillStepTime(mhz) + 60 * 0.008 * (decodeStepTime(mhz) + SECONDS_PER_REQUEST * 120); };
+            CHECK(near(time, batch(test.clockMHz_) / batch(SUSTAINED_MHZ), 1e-6));
+        }
+    }
+
+    // The next search starts from zero: other work and a slower decode since the last one change everything.
+    {
+        PhaseModel model;
+        model.start(reference, SUSTAINED_MHZ, reference.phaseSteps_);
+        for (const auto& test : tests) model.addWindow(test);
+        const PhaseSteps before {500.0, 1e7, 900.0, 9e4, 9e5};
+        const auto next = window(MAX_MHZ, 2, 400, 30);
+        model.start(next, SUSTAINED_MHZ, before + next.phaseSteps_);
+        CHECK(near(model.work().promptTokens, 2 * 8192.0, 1e-3));
+        CHECK(near(model.prefillSeconds(MAX_MHZ), next.phaseSteps_.prefillSeconds, 1e-6));
+        CHECK(near(model.decodeSeconds(MAX_MHZ), next.phaseSteps_.decodeSeconds, 1e-6));
+        const auto test = window(2000, 1, 300, 30);
+        model.addWindow(test);
+        model.setTotal(before + next.phaseSteps_ + test.phaseSteps_);
+        CHECK(near(model.work().decodeSteps, 700.0, 1e-3));
+    }
+
     // An idle window (no steps, little power) does not change the power curve.
     {
         PhaseModel model;
@@ -225,10 +291,11 @@ static void testModel()
     CHECK(empty.correct(plain, plain).getInstrPerSecond() == 50.0);
 }
 
-// What a clock is worth to the metric; lower is better.
-static double cost(const Workload& work, TargetMetric metric, double mhz)
+// What a cap is worth to the metric; lower is better.
+static double cost(const Workload& work, TargetMetric metric, double cap, bool powerCaps)
 {
-    const double t = work.timeRatio(mhz), e = work.energyRatio(mhz);
+    const double prefillMhz = powerCaps ? clockAt(cap, prefillWatts) : cap, decodeMhz = powerCaps ? clockAt(cap, decodeWatts) : cap;
+    const double t = work.timeRatio(prefillMhz, decodeMhz), e = work.energyRatio(prefillMhz, decodeMhz);
     switch (metric)
     {
         case TargetMetric::MIN_E: return e;
@@ -239,38 +306,54 @@ static double cost(const Workload& work, TargetMetric metric, double mhz)
     return 0.0;
 }
 
-static void writeConfig()
+static void writeConfig(int repeatS = 0)
 {
     std::ofstream("config.yaml") << "msPause: 20\npercentStep: 5\nidleCheckTime: 1\nnumIterations: 1\n"
         "perfDropStopCondition: 250\nk: 2.0\ndoWaitPhase: 0\nreferenceRunMultiplier: 1\ntargetMetric: 0\n"
         "reducedPowerCapRange: 0\npowerSampleOn: 1\npowerLog: 1\noptimizationDelay: 0\n"
-        "repeatTuningPeriodInSec: 0\nmsTestPhasePeriod: 2400\n";
+        "repeatTuningPeriodInSec: " << repeatS << "\nmsTestPhasePeriod: 2400\n";
 }
 
-static double search(const Workload& work, TargetMetric metric, SearchType type)
+static double search(std::shared_ptr<PhaseDevice> device, TargetMetric metric, SearchType type, int appSeconds, int repeatS)
 {
-    writeConfig();
-    Eco eco(std::make_shared<PhaseDevice>(work));
+    writeConfig(repeatS);
+    Eco eco(device);
     CHECK(eco.enablePhaseAware());
-    char name[] = "test", app[] = "sleep", seconds[] = "24";
-    char* argv[] = {name, app, seconds, nullptr};
+    char name[] = "test", app[] = "sleep";
+    std::string seconds = std::to_string(appSeconds);
+    char* argv[] = {name, app, seconds.data(), nullptr};
     eco.runAppWithSearch(argv, metric, type, 3, 0.1);
     return eco.lastPerGpuCapsWatts().empty() ? 0.0 : eco.lastPerGpuCapsWatts().front();
 }
 
-// Runs one search and compares the held clock with the best one between 60% and full speed.
-static void testSearch(const char* name, const Workload& work, TargetMetric metric, SearchType type)
+// Compares the held cap with the best one of the search range.
+static void checkHeld(const char* name, const Workload& work, TargetMetric metric, double held, bool powerCaps)
 {
-    double best = MAX_MHZ;
-    for (double mhz = 0.6 * MAX_MHZ; mhz <= SUSTAINED_MHZ; mhz += 5.0)
+    const double lowest = powerCaps ? PhaseDevice::POWER_RANGE.first : 0.6 * MAX_MHZ, step = powerCaps ? 1.0 : 5.0;
+    const double highest = powerCaps ? PhaseDevice::POWER_RANGE.second : SUSTAINED_MHZ;
+    double best = highest;
+    for (double cap = lowest; cap <= highest; cap += step)
     {
-        if (cost(work, metric, mhz) < cost(work, metric, best)) best = mhz;
+        if (cost(work, metric, cap, powerCaps) < cost(work, metric, best, powerCaps)) best = cap;
     }
-    const double held = search(work, metric, type);
-    const double loss = 100.0 * (cost(work, metric, held) - cost(work, metric, best));
-    std::fprintf(stderr, "%s: held %g MHz, best %g MHz, %.2f points worse\n", name, held, best, loss);
-    // GSS stops at steps of about 90 MHz, so with a limit it can stop that far above the best clock.
-    CHECK(loss < (metric == TargetMetric::MIN_E_WITH_PERF_LIMIT ? 5.0 : 2.0));
+    const double loss = 100.0 * (cost(work, metric, held, powerCaps) - cost(work, metric, best, powerCaps));
+    std::fprintf(stderr, "%s: held %g, best %g %s, %.2f points worse\n", name, held, best, powerCaps ? "W" : "MHz", loss);
+    // GSS stops at steps of about 90 MHz or 10 W, so with a limit, or with the best cap at the end of the
+    // range, it can stop that far away.
+    CHECK(loss < (metric == TargetMetric::MIN_E_WITH_PERF_LIMIT ? 5.0 : powerCaps ? 3.0 : 2.0));
+}
+
+static void testSearch(const char* name, const Workload& work, TargetMetric metric, SearchType type, bool powerCaps = false)
+{
+    const double held = search(std::make_shared<PhaseDevice>(work, powerCaps), metric, type, 24, 0);
+    checkHeld(name, work, metric, held, powerCaps);
+}
+
+// The workload changes during the first search's execution phase; the second search has to follow.
+static void testRetuning(const char* name, const Workload& before, const Workload& after, TargetMetric metric)
+{
+    const double held = search(std::make_shared<PhaseDevice>(before, false, 23.0, after), metric, SearchType::GOLDEN_SECTION_SEARCH, 52, 3);
+    checkHeld(name, after, metric, held, false);
 }
 
 int main()
@@ -297,6 +380,13 @@ int main()
         {"short prompts, EDS", [&](const char* n) { testSearch(n, SHORT_PROMPTS, TargetMetric::MIN_M_PLUS, GSS); }},
         {"big batch, EDS", [&](const char* n) { testSearch(n, BIG_BATCH, TargetMetric::MIN_M_PLUS, GSS); }},
         {"big batch, energy", [&](const char* n) { testSearch(n, BIG_BATCH, TargetMetric::MIN_E, GSS); }},
+        {"power caps, long prompts, energy", [&](const char* n) { testSearch(n, LONG_PROMPTS, TargetMetric::MIN_E, GSS, true); }},
+        {"power caps, long prompts, EDS", [&](const char* n) { testSearch(n, LONG_PROMPTS, TargetMetric::MIN_M_PLUS, GSS, true); }},
+        {"power caps, short prompts, EDS", [&](const char* n) { testSearch(n, SHORT_PROMPTS, TargetMetric::MIN_M_PLUS, GSS, true); }},
+        {"power caps, short prompts, EDP", [&](const char* n) { testSearch(n, SHORT_PROMPTS, TargetMetric::MIN_E_X_T, GSS, true); }},
+        {"power caps, big batch, EDS", [&](const char* n) { testSearch(n, BIG_BATCH, TargetMetric::MIN_M_PLUS, GSS, true); }},
+        {"re-tuning, long to short prompts, EDS", [&](const char* n) { testRetuning(n, LONG_PROMPTS, SHORT_PROMPTS, TargetMetric::MIN_M_PLUS); }},
+        {"re-tuning, short to long prompts, EDS", [&](const char* n) { testRetuning(n, SHORT_PROMPTS, LONG_PROMPTS, TargetMetric::MIN_M_PLUS); }},
         {"short prompts, 10% limit", [&](const char* n) { testSearch(n, SHORT_PROMPTS, TargetMetric::MIN_E_WITH_PERF_LIMIT, GSS); }},
     };
     // The searches mostly sleep, so all of them run at once, each in its own process and directory.

@@ -90,9 +90,9 @@ class SearchAlgorithm
       std::ostringstream oss;
       if (phases)
       {
-        const double full = reference.appliedPowerCapInWatts_;
+        const double full = phases->fullClock();
         const double prefill = phases->prefillSeconds(full), decode = phases->decodeSeconds(full);
-        oss << std::fixed << std::setprecision(0) << "# Phase-aware: job so far " << phases->work().promptTokens
+        oss << std::fixed << std::setprecision(0) << "# Phase-aware: scored for " << phases->work().promptTokens
             << " prompt tokens, " << phases->work().decodeSteps << " decode steps; uncapped that is "
             << (prefill + decode > 0.0 ? 100.0 * prefill / (prefill + decode) : 0.0) << "% prefill time.\n";
       }
@@ -138,7 +138,7 @@ class SearchAlgorithm
           sample = PhaseWindow::measure(tuningTimeWindowInMilliSeconds * 1000, powerSamplingPeriodInMilliSeconds,
             deviceState, trigger, logger, procStatus, childProcID);
           phases->addWindow(sample);
-          phases->setWork(device->getPhaseSteps());
+          phases->setTotal(device->getPhaseSteps());
           std::cout << "# Phase-aware window: " << PhaseWindow::summary(sample) << "\n";
         }
         else if (decodeOnly.enabled)

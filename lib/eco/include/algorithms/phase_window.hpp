@@ -13,7 +13,7 @@
 #include "trigger.hpp"
 
 // A measurement window for --phase-aware. It takes whatever happens in windowUs, skips nothing, and
-// also records which phase vLLM's steps were in. The reference and the test windows use the same code.
+// also records which phase vLLM's steps were in and, with power caps, the clock. The reference and the test windows use the same code.
 class PhaseWindow
 {
   public:
@@ -25,7 +25,7 @@ class PhaseWindow
       Logger& logger,
       int& procStatus,
       int childProcID,
-      const std::function<void()>& onSlice = {})
+      const std::function<void(const PowAndPerfResult&)>& onSlice = {})
     {
         const auto device = deviceState.getDevice();
         const int pauseUs = samplingPeriodMs * 1000;
@@ -35,14 +35,18 @@ class PhaseWindow
         const PhaseSteps atStart = device->getPhaseSteps();
         std::optional<PhaseSteps> first; // the step that was running when the cap changed ends here, it is not counted
         PowAndPerfResult result;
+        unsigned clockMHz = 0;
 
         for (int usedUs = 0; usedUs < windowUs && procStatus; usedUs += pauseUs)
         {
             usleep(pauseUs);
             deviceState.sample();
-            const auto slice = deviceState.getCurrentPowerAndPerf(trigger);
+            auto slice = deviceState.getCurrentPowerAndPerf(trigger);
+            // With a power cap the GPU chooses its clock itself.
+            // A failed reading repeats the last one.
+            if (!device->isClockCapMode()) slice.clockMHz_ = clockMHz = device->getCurrentSmClockMHz().value_or(clockMHz);
             logger.logPowerLogLine(deviceState, slice);
-            if (onSlice) onSlice();
+            if (onSlice) onSlice(slice);
             if (usedUs == 0) result = slice;
             else result += slice;
             settledPower.add(slice);
@@ -53,6 +57,8 @@ class PhaseWindow
             updateChildStatus(childProcID, procStatus);
         }
         settledPower.apply(result);
+        // Without the clock the window cannot be placed on the curves, so it is scored as measured.
+        if (!device->isClockCapMode() && clockMHz == 0) result.phaseSteps_ = {};
         return result;
     }
 
@@ -72,6 +78,7 @@ class PhaseWindow
                 << 100.0 * steps.prefillSeconds / steps.seconds() << "% prefill";
         else
             oss << "; no vLLM steps seen";
+        if (window.clockMHz_ > 0.0) oss << "; ran at " << std::setprecision(0) << window.clockMHz_ << " MHz";
         return oss.str();
     }
 };

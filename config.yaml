@@ -15,7 +15,7 @@ tuningStartOnTrigger: 0    # 1 = first tuning starts when /tmp/trigger_file is t
 tuningStartTriggerMaxWaitSec: 600 # with tuningStartOnTrigger: start anyway after this many seconds; 0 = wait forever
 tuningStartAfterTriggerSec: 0 # with tuningStartOnTrigger: wait this many seconds after the trigger before the first search
 searchMinPowerW: 0         # lowest cap any search may pick (W); 0 = hardware minimum; clipped to the device range
-searchMaxPowerW: 0         # highest cap any search may pick (W); 0 = hardware maximum
+searchMaxPowerW: 0         # highest cap any search may pick (W); 0 = hardware maximum; with phaseAware, the highest power the GPU draws uncapped
 clockCap: 0                # 1 = search SM clock caps (MHz) instead of power caps, same as DEPO --clock-cap (NVIDIA only)
 clockSearchMinPercent: 60  # clock-cap mode: lowest clock any search may pick, in % of the max SM clock
 clockSearchMaxMHz: 0       # clock-cap mode: highest clock any search may pick (MHz); 0 = sustained clock, the median SM clock in the uncapped reference window
