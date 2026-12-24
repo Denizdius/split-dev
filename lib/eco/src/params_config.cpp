@@ -157,6 +157,10 @@ void ParamsConfig::loadConfig()
     {
         loadCorrectedSpeed_ = config["loadCorrectedSpeed"].as<int>();
     }
+    if (config["phaseAware"])
+    {
+        phaseAware_ = config["phaseAware"].as<int>();
+    }
     if (config["keepCapBandMHz"])
     {
         keepCapBandMHz_ = config["keepCapBandMHz"].as<int>();

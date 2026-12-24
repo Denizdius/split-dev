@@ -17,7 +17,7 @@ tuningStartOnTrigger: 0    # 1 = first tuning starts when /tmp/trigger_file is t
 tuningStartTriggerMaxWaitSec: 600 # with tuningStartOnTrigger: start anyway after this many seconds; 0 = wait forever
 tuningStartAfterTriggerSec: 0 # with tuningStartOnTrigger: wait this many seconds after the trigger before the first search
 searchMinPowerW: 0         # lowest cap any search may pick (W); 0 = hardware minimum; clipped to the device range
-searchMaxPowerW: 0         # highest cap any search may pick (W); 0 = hardware maximum
+searchMaxPowerW: 0         # highest cap any search may pick (W); 0 = hardware maximum; with phaseAware, the highest power the GPU draws uncapped
 clockCap: 0                # 1 = search SM clock caps (MHz) instead of power caps, same as DEPO --clock-cap (NVIDIA only)
 clockSearchMinPercent: 60  # clock-cap mode: lowest clock any search may pick, in % of the max SM clock
 clockSearchMaxMHz: 0       # clock-cap mode: highest clock any search may pick (MHz); 0 = sustained clock, the median SM clock in the uncapped reference window
@@ -27,6 +27,7 @@ keepCapBandMHz: 150        # clock-cap mode with --keep-cap: later searches stay
 decodeOnlyWindows: 0       # 1 = test windows skip slices without new tokens and prefill is timed separately, same as DEPO --decode-only (needs --perf-counter tokens)
 decodeOnlyPrefillWaitSec: 0 # decode-only windows with --en-perf-limit and power caps: extend a test window by up to this many seconds until one complete prefill is timed (longer search); 0 = never, a window without one assumes prefill slowed as much as decode; not used with clockCap, where prefill follows the clock
 loadCorrectedSpeed: 0      # 1 = score speed and energy on decode step time corrected for the number of running requests, same as DEPO --load-corrected (needs decode-only windows)
+phaseAware: 0              # 1 = measure prefill and decode separately and score each cap on the job's mix of both, same as DEPO --phase-aware (needs --perf-counter tokens; not together with decodeOnlyWindows)
 persistentKernelMaxWaitSec: 300  # with --persistent-kernel: warn and start tuning anyway after this many seconds without sustained kernel activity; 0 = wait forever
 tuningStartPowerRiseW: 5   # immediate mode (doWaitPhase: 0) fallback: start tuning when the trigger GPU's power (GPU0 on multi-GPU) rises this many watts above its first sample
 testPhaseRepeats: 1        # test phases accumulated per search candidate; 1 keeps a single measurement

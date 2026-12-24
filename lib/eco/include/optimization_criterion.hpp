@@ -21,6 +21,7 @@
 #include <memory>
 #include <vector>
 #include "data_structures/power_and_perf_result.hpp"
+#include "phase_model.hpp"
 #include "reference_prefill.hpp"
 #include "step_load_model.hpp"
 
@@ -51,10 +52,17 @@ class OptimizationCriterion
       prefill_ = std::move(prefill);
     }
 
+    // Score windows on the job's mix of prefill and decode (--phase-aware). It keeps learning too.
+    void setPhaseModel(std::shared_ptr<const PhaseModel> model)
+    {
+      phaseModel_ = std::move(model);
+    }
+
     PowAndPerfResult corrected(
       const PowAndPerfResult& result,
       const PowAndPerfResult& reference) const
     {
+      if (phaseModel_) return phaseModel_->correct(result, reference);
       return loadModel_ ? loadModel_->correct(result, reference) : result;
     }
 
@@ -213,4 +221,5 @@ class OptimizationCriterion
     double k_;
     std::shared_ptr<const StepLoadModel> loadModel_;
     std::shared_ptr<const ReferencePrefill> prefill_;
+    std::shared_ptr<const PhaseModel> phaseModel_;
 };

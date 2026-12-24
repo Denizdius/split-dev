@@ -139,6 +139,12 @@ target_link_libraries(test_eco_search eco ${COMMON_LIBS})
 add_dependencies(test_eco_search eco pcm)
 add_test(NAME test_eco_search COMMAND test_eco_search)
 
+add_executable(test_phase_aware tests/test_phase_aware.cpp)
+target_include_directories(test_phase_aware PRIVATE ${CMAKE_SOURCE_DIR}/lib/eco/include)
+target_link_libraries(test_phase_aware eco ${COMMON_LIBS})
+add_dependencies(test_phase_aware eco pcm)
+add_test(NAME test_phase_aware COMMAND test_phase_aware)
+
 add_executable(test_load_correction tests/test_load_correction.cpp)
 target_include_directories(test_load_correction PRIVATE ${CMAKE_SOURCE_DIR}/lib/eco/include)
 target_link_libraries(test_load_correction eco ${COMMON_LIBS})

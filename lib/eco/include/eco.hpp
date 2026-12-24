@@ -107,6 +107,10 @@ class Eco
     bool enableDecodeOnlyWindows();
     // Score windows on load-corrected step time. False unless decode-only windows are on.
     bool enableLoadCorrectedSpeed();
+    // Measure prefill and decode separately and score their mix in the job. False unless the work
+    // counter is generated tokens (--perf-counter tokens).
+    bool enablePhaseAware();
+    bool phaseAwareRequestedInConfig() const { return cfg_.phaseAware_ != 0; }
     bool loadCorrectedRequestedInConfig() const { return cfg_.loadCorrectedSpeed_ != 0; }
     bool decodeOnlyRequestedInConfig() const { return cfg_.decodeOnlyWindows_ != 0; }
     bool isClockCapMode() const { return device_->isClockCapMode(); }
@@ -126,6 +130,7 @@ class Eco
     bool pairCheck_ {false};
     bool collectClockSamples_ {false}; // checkPowerAndPerformance records the SM clock while set
     std::vector<unsigned> clockSamples_;
+    double referencePeakWatts_ {0.0}; // highest power reading in the reference window (--phase-aware)
     std::thread signalThread_;
     std::atomic<bool> signalThreadStop_ {false};
     std::vector<double> lastPerGpuCapsW_;

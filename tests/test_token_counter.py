@@ -102,11 +102,11 @@ PHASES_APP = textwrap.dedent(
 )
 
 
-def run_app(app, **extra_env):
+def run_app(app, extra_files=None, **extra_env):
     """Run app with the fake vLLM and the token counter; returns the process and the files it left."""
     with tempfile.TemporaryDirectory() as tmp:
         pkg = os.path.join(tmp, "pkgs")
-        for rel, text in dict(FAKE, **{"vllm/v1/engine/output_processor.py": PHASES_PROCESSOR}).items():
+        for rel, text in dict(FAKE, **{"vllm/v1/engine/output_processor.py": PHASES_PROCESSOR}, **(extra_files or {})).items():
             path = os.path.join(pkg, rel)
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w") as f:
@@ -165,9 +165,74 @@ def check_steps():
     assert "FileNotFoundError" in res.stderr and not any(f.startswith("decode_steps") for f in files), files
 
 
+# schedule, update_from_output and get_num_unfinished_requests as in vLLM's Scheduler (v0.17 to main).
+SCHEDULER = textwrap.dedent(
+    """
+    class Scheduler:
+        unfinished = 0
+
+        def schedule(self, throttle_prefills=False):
+            return "output"
+
+        def update_from_output(self, scheduler_output, model_runner_output):
+            return "result"
+
+        def get_num_unfinished_requests(self):
+            return self.unfinished
+    """
+)
+
+PHASE_STEPS_APP = textwrap.dedent(
+    """
+    import os, time
+    from types import SimpleNamespace as O
+    from vllm.v1.core.sched.scheduler import Scheduler
+
+    s = Scheduler()
+    def step(seconds, tokens, unfinished=2):
+        assert s.schedule() == "output"
+        time.sleep(seconds)
+        s.unfinished = unfinished
+        assert s.update_from_output(O(num_scheduled_tokens=tokens), None) == "result"
+
+    step(0.1, {"a": 8192})
+    step(0.1, {"a": 1, "b": 8191})       # b's prompt in chunks while a already generates: prefill
+    step(0.1, {"a": 1, "b": 500})
+    step(0.05, {"a": 1, "b": 1})
+    step(0.05, {"a": 1, "b": 1})
+    step(0.05, {"a": 1, "b": 1}, unfinished=0)
+    time.sleep(0.3)                      # idle: belongs to no phase
+    step(0.05, {"c": 1})
+    step(0.0, {})                        # nothing scheduled
+    time.sleep(0.2)
+    print(open("phase_steps.%d" % os.getpid()).read())
+    """
+)
+
+
+def check_phase_steps():
+    package = {"vllm/v1/core/__init__.py": "", "vllm/v1/core/sched/__init__.py": "",
+               "vllm/v1/core/sched/scheduler.py": SCHEDULER}
+    res, _ = run_app(PHASE_STEPS_APP, package, DEPO_PHASE_STEPS="1")
+    assert res.returncode == 0, res.stderr
+    prefill_s, prompt, decode_s, steps, requests = (float(v) for v in res.stdout.split())
+    assert (prompt, steps, requests) == (8192 + 8191 + 500, 4, 7), res.stdout
+    assert abs(prefill_s - 0.3) < 0.05 and abs(decode_s - 0.2) < 0.05, res.stdout
+
+    # An engine process forked after this one already ran an engine still writes its own file.
+    res, files = run_app(PHASE_STEPS_APP + "\npid = os.fork()\nif pid == 0:\n    step(0.05, {'a': 1})\n"
+                         "    time.sleep(0.2)\n    os._exit(0)\nos.waitpid(pid, 0)\n", package, DEPO_PHASE_STEPS="1")
+    assert res.returncode == 0 and sum(f.startswith("phase_steps.") for f in files) == 2, (res.stderr, files)
+
+    # Off by default.
+    res, files = run_app(PHASE_STEPS_APP, package)
+    assert "FileNotFoundError" in res.stderr and not any(f.startswith("phase_steps") for f in files), files
+
+
 def main():
     check_phases()
     check_steps()
+    check_phase_steps()
     with tempfile.TemporaryDirectory() as tmp:
         pkg = os.path.join(tmp, "pkgs")
         for rel, text in FAKE.items():

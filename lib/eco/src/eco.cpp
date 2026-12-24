@@ -89,6 +89,9 @@ void monitor_trigger_file() {
     }
 }
 
+// Phase-aware: at least this many test windows for the uncapped reference (9.6 s with 3.2 s windows).
+static constexpr int PHASE_AWARE_REFERENCE_WINDOWS = 3;
+
 // Decode-only windows with a performance limit: longest extension of the reference window to time a prefill,
 // if the app has not finished one before.
 static constexpr double REFERENCE_PREFILL_WAIT_S = 10.0;
@@ -342,13 +345,27 @@ PowAndPerfResult Eco::measureReferenceWindow(int usPeriod, pid_t childPid, int& 
         return checkPowerAndPerformance(usPeriod, device_->powerSettleSeconds());
     }
 
+    const auto sampleClock = [this] {
+        if (!collectClockSamples_) return;
+        if (const auto mhz = device_->getCurrentSmClockMHz()) clockSamples_.push_back(*mhz);
+    };
+    if (device_->phaseModel())
+    {
+        referencePeakWatts_ = 0.0;
+        const auto onSlice = [&](const PowAndPerfResult& slice) {
+            sampleClock();
+            referencePeakWatts_ = std::max(referencePeakWatts_, slice.averageCorePowerInWatts_);
+        };
+        const auto reference = PhaseWindow::measure(
+            usPeriod, cfg_.msPause_, devStateGlobal_, trigger_, logger_, procStatus, childPid, onSlice);
+        std::cout << "[DEPO] Phase-aware reference window: " << PhaseWindow::summary(reference) << ".\n";
+        return reference;
+    }
+
     auto options = device_->decodeWindowOptions();
     options.prefillWaitSec = options.referencePrefillWaitSec;
     TokenWindow window(devStateGlobal_, trigger_, logger_, cfg_.msPause_);
-    const auto result = window.measure(usPeriod, options, 0.0, procStatus, childPid, [this] {
-        if (!collectClockSamples_) return;
-        if (const auto mhz = device_->getCurrentSmClockMHz()) clockSamples_.push_back(*mhz);
-    });
+    const auto result = window.measure(usPeriod, options, 0.0, procStatus, childPid, sampleClock);
 
     if (options.enabled)
     {
@@ -390,6 +407,14 @@ bool Eco::enableLoadCorrectedSpeed()
     options.loadModel = std::make_shared<StepLoadModel>();
     device_->setDecodeWindowOptions(options);
     setenv("DEPO_DECODE_STEPS", "1", 1);
+    return true;
+}
+
+bool Eco::enablePhaseAware()
+{
+    if (depoPerfCounterSource() != DepoPerfCounterSource::TOKENS) return false;
+    device_->setPhaseModel(std::make_shared<PhaseModel>());
+    setenv("DEPO_PHASE_STEPS", "1", 1); // read by the app's token counter
     return true;
 }
 
@@ -714,6 +739,7 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
             OptimizationCriterion criterion(targerMetric, maxPerformanceLoss, cfg_.k_);
             const auto loadModel = device_->decodeWindowOptions().loadModel;
             criterion.setLoadModel(loadModel);
+            criterion.setPhaseModel(device_->phaseModel());
             const auto referencePrefill = std::make_shared<ReferencePrefill>();
             if (device_->decodeWindowOptions().enabled && criterion.hasPerformanceLimit())
             {
@@ -732,17 +758,20 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                               << "windows without a complete prefill assume it slowed only as much as decode.\n";
                 }
             }
+            // Phase-aware: everything is compared with the reference, so it has to see both phases.
+            const int referenceWindows = device_->phaseModel()
+                ? std::max(cfg_.referenceRunMultiplier_, PHASE_AWARE_REFERENCE_WINDOWS) : cfg_.referenceRunMultiplier_;
             // Reference window with the prefill speed pooled over the uncapped time so far.
             auto measureReference = [&](bool uncapped) {
                 auto options = device_->decodeWindowOptions();
                 if (!options.enabled || !criterion.hasPerformanceLimit())
                 {
-                    return measureReferenceWindow(cfg_.referenceRunMultiplier_ * cfg_.usTestPhasePeriod_, childProcId, status);
+                    return measureReferenceWindow(referenceWindows * cfg_.usTestPhasePeriod_, childProcId, status);
                 }
                 options.referencePrefillWaitSec =
                     referencePrefill->isTimed(device_->getPromptState()) ? 0.0 : REFERENCE_PREFILL_WAIT_S;
                 device_->setDecodeWindowOptions(options);
-                auto reference = measureReferenceWindow(cfg_.referenceRunMultiplier_ * cfg_.usTestPhasePeriod_, childProcId, status);
+                auto reference = measureReferenceWindow(referenceWindows * cfg_.usTestPhasePeriod_, childProcId, status);
                 referencePrefill->apply(reference, device_->getPromptState(), uncapped);
                 std::ostringstream oss;
                 oss << std::fixed << std::setprecision(0) << "[DEPO] Reference prefill speed: "
@@ -886,6 +915,30 @@ FinalPowerAndPerfResult Eco::runAppWithSearch(
                         // Prefill ran at the sustained clock, also when clockSearchMaxMHz fixes a different top.
                         referenceRun.fullPrefillSpeedCap_ = sustained > 0 ? sustained : device_->getMaxSmClockMHz().value_or(0);
                         if (loadModel) loadModel->setFullSpeedClock(referenceRun.fullPrefillSpeedCap_);
+                    }
+                    if (const auto& phases = device_->phaseModel())
+                    {
+                        phases->start(referenceRun, clockMode ? referenceRun.fullPrefillSpeedCap_ : 0.0, device_->getPhaseSteps());
+                        if (referenceRun.phaseSteps_.seconds() <= 0.0)
+                        {
+                            const bool noClock = !clockMode && referenceRun.clockMHz_ <= 0.0;
+                            std::cerr << "[DEPO] Warning: --phase-aware "
+                                      << (noClock ? "cannot read the GPU clock" : "saw no vLLM steps in the reference window")
+                                      << "; this search scores plain windows.\n";
+                        }
+                        if (!clockMode && cfg_.searchMaxPowerW_ <= 0)
+                        {
+                            // Caps above what the GPU draws hardly change anything, and the search could not compare them.
+                            device_->setSearchBoundsInWatts(std::nullopt);
+                            const auto hw = device_->getMinMaxLimitInWatts();
+                            const unsigned lo = std::max(static_cast<unsigned>(std::max(cfg_.searchMinPowerW_, 0)), hw.first);
+                            const unsigned hi = std::min(static_cast<unsigned>(std::ceil(referencePeakWatts_)), hw.second);
+                            if (hi > lo) baseBounds = std::make_pair(lo, hi);
+                            std::cout << "[DEPO] The GPU draws up to " << hi << " W uncapped; "
+                                      << (hi > lo ? "searching power caps " + std::to_string(lo) + "-" + std::to_string(hi) + " W.\n"
+                                                  : "no power cap in the search range can slow it down.\n");
+                            resetBounds();
+                        }
                     }
                     if (device_->usesIndependentSubdevicePowerCaps())
                     {

@@ -235,6 +235,9 @@ int main (int argc, char *argv[])
         ("load-corrected", "with --decode-only: score speed and energy on decode step time corrected for the number of running requests, "
             "instead of tokens per second");
 #endif
+    desc.add_options()
+        ("phase-aware", "with --perf-counter tokens: measure prefill and decode separately and score each cap on the job's mix of both (one GPU)")
+    ;
     po::variables_map optionsMap;
     const int appStart = findAppStart(argc, argv);
     po::store(po::parse_command_line(appStart, argv, desc), optionsMap);
@@ -396,6 +399,26 @@ int main (int argc, char *argv[])
             return 1;
         }
         std::cout << "[DEPO] --load-corrected: windows are scored on decode step time corrected for running requests.\n";
+    }
+    if (optionsMap.count("phase-aware") || eco->phaseAwareRequestedInConfig())
+    {
+        if (!eco->enablePhaseAware())
+        {
+            std::cerr << "[DEPO] --phase-aware needs --perf-counter tokens (got '"
+                      << depoPerfCounterSourceName(depoPerfCounterSource()) << "').\n";
+            return 1;
+        }
+        if (device->decodeWindowOptions().enabled)
+        {
+            std::cerr << "[DEPO] --phase-aware replaces --decode-only and --load-corrected; use one or the other.\n";
+            return 1;
+        }
+        if (device->getNumSubdevices() > 1)
+        {
+            std::cerr << "[DEPO] --phase-aware supports one GPU only for now.\n";
+            return 1;
+        }
+        std::cout << "[DEPO] --phase-aware: prefill and decode are measured separately and scored in the job's mix.\n";
     }
     if (optionsMap.count("persistent-kernel"))
     {
